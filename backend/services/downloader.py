@@ -284,6 +284,7 @@ class DownloadManager:
             "no_warnings": True,
             "nocheckcertificate": False,
             "geo_bypass": True,
+            "cachedir": False,
             "socket_timeout": settings.SOCKET_TIMEOUT,
             "max_filesize": settings.MAX_FILESIZE_BYTES,
             "http_headers": {
@@ -531,8 +532,68 @@ class DownloadManager:
         with self.lock:
             self.jobs[job_id] = job_state
 
-        self.executor.submit(self._run_download_worker, job_id)
+        if settings.IS_SERVERLESS:
+            self._run_download_worker(job_id)
+        else:
+            self.executor.submit(self._run_download_worker, job_id)
         return self.get_job_public(job_id) or job_state
+
+    def download_on_demand(
+        self,
+        job_id: str,
+        url: str,
+        quality: str = "original",
+        title: Optional[str] = None,
+        clip_start: Optional[str] = None,
+        clip_end: Optional[str] = None,
+        subtitles: bool = False,
+        audio_format: str = "m4a",
+    ) -> Optional[Dict[str, Any]]:
+        """Synchronous fallback download when a serverless file request lands on a cold instance."""
+        detection = detect_platform(url)
+        if not detection["valid"]:
+            raise ValueError("Invalid public video URL.")
+
+        start_sec = parse_timestamp_seconds(clip_start)
+        end_sec = parse_timestamp_seconds(clip_end)
+        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+            raise ValueError("Clip end time must be greater than start time.")
+
+        safe_url = validate_safe_public_url(detection["normalized_url"], resolve_dns=True)
+        clean_audio_fmt = "mp3" if audio_format == "mp3" and FFMPEG_PATH else "m4a"
+
+        job_state: Dict[str, Any] = {
+            "job_id": job_id,
+            "url": safe_url,
+            "title": title or f"{detection['platform_name']} Video",
+            "platform_id": detection["platform_id"],
+            "platform_name": detection["platform_name"],
+            "quality": quality,
+            "threads": settings.DEFAULT_CONCURRENT_FRAGMENTS,
+            "clip_start": clip_start if start_sec is not None else None,
+            "clip_end": clip_end if end_sec is not None else None,
+            "start_sec": start_sec,
+            "end_sec": end_sec,
+            "subtitles": bool(subtitles),
+            "audio_format": clean_audio_fmt,
+            "status": "queued",
+            "percent": 0.0,
+            "speed_bps": 0.0,
+            "speed_human": "Queued...",
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "eta_seconds": None,
+            "filename": None,
+            "file_path": None,
+            "error": None,
+            "created_at": time.time(),
+        }
+
+        with self.lock:
+            self.jobs[job_id] = job_state
+
+        self._run_download_worker(job_id)
+        return self.get_job_internal(job_id)
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:
         """Requests cancellation of an active or queued download job."""

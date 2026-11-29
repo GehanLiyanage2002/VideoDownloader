@@ -1,24 +1,54 @@
 import os
+import tempfile
 from pathlib import Path
 from typing import List
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
-DOWNLOAD_DIR = BASE_DIR / "downloads"
-DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+IS_SERVERLESS = bool(
+    os.getenv("VERCEL")
+    or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+    or os.getenv("SERVERLESS")
+)
+
+
+def _resolve_download_dir() -> Path:
+    if IS_SERVERLESS:
+        target = Path(tempfile.gettempdir()) / "omnistream_downloads"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    try:
+        target = BASE_DIR / "downloads"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    except OSError:
+        target = Path(tempfile.gettempdir()) / "omnistream_downloads"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+
+DOWNLOAD_DIR = _resolve_download_dir()
 
 
 def _parse_origins() -> List[str]:
     raw = os.getenv(
         "ALLOWED_ORIGINS",
-        "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173",
+        "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173,https://downloader.gehanliyanage.online",
     )
-    return [o.strip() for o in raw.split(",") if o.strip()]
+    origins = [o.strip() for o in raw.split(",") if o.strip()]
+    for env_key in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+        val = os.getenv(env_key, "").strip()
+        if val:
+            origin = val if val.startswith("http") else f"https://{val}"
+            if origin not in origins:
+                origins.append(origin)
+    return origins
 
 
 class Settings:
     PROJECT_NAME: str = "OmniStream Video Downloader"
     VERSION: str = "2.2.0"
     API_PREFIX: str = "/api"
+    IS_SERVERLESS: bool = IS_SERVERLESS
     DOWNLOAD_DIR: Path = DOWNLOAD_DIR
     ALLOWED_ORIGINS: List[str] = _parse_origins()
 

@@ -148,6 +148,20 @@ export function extractCleanUrl(rawInput) {
   return cleaned;
 }
 
+export function buildFileDownloadUrl(job) {
+  if (!job?.job_id) return '#';
+  if (!job.url) return `/api/file/${job.job_id}`;
+  const params = new URLSearchParams();
+  params.set('url', job.url);
+  if (job.quality) params.set('quality', job.quality);
+  if (job.audio_format) params.set('audio_format', job.audio_format);
+  if (job.title) params.set('title', job.title);
+  if (job.clip_start) params.set('clip_start', job.clip_start);
+  if (job.clip_end) params.set('clip_end', job.clip_end);
+  if (job.subtitles) params.set('subtitles', 'true');
+  return `/api/file/${job.job_id}?${params.toString()}`;
+}
+
 export function detectPlatformClient(rawUrl) {
   const trimmed = extractCleanUrl(rawUrl);
   if (!trimmed || /\s/.test(trimmed)) {

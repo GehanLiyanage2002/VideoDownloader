@@ -7,6 +7,7 @@ import {
   Check,
   Archive,
 } from 'lucide-react';
+import { buildFileDownloadUrl } from '../utils/platformDetector';
 
 export default function DownloadQueue({
   jobs,
@@ -113,7 +114,7 @@ export default function DownloadQueue({
 
                     {isDone && (
                       <a
-                        href={`/api/file/${job.job_id}`}
+                        href={buildFileDownloadUrl(job)}
                         download={job.filename || true}
                         className="px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)] hover:bg-[var(--accent)] hover:text-white text-xs font-medium inline-flex items-center gap-1 transition"
                       >

@@ -5,7 +5,11 @@ import VideoResultCard from './components/VideoResultCard';
 import PlaylistView from './components/PlaylistView';
 import DownloadQueue from './components/DownloadQueue';
 import PlatformGrid from './components/PlatformGrid';
-import { detectPlatformClient, extractCleanUrl } from './utils/platformDetector';
+import {
+  detectPlatformClient,
+  extractCleanUrl,
+  buildFileDownloadUrl,
+} from './utils/platformDetector';
 import { AlertCircle } from 'lucide-react';
 
 const ACTIVE_STATUSES = new Set(['queued', 'downloading', 'merging']);
@@ -71,7 +75,7 @@ function triggerStaggeredBrowserSaves(completedJobs) {
   completedJobs.forEach((doneJob, idx) => {
     setTimeout(() => {
       const link = document.createElement('a');
-      link.href = `/api/file/${doneJob.job_id}`;
+      link.href = buildFileDownloadUrl(doneJob);
       link.setAttribute('download', doneJob.filename || 'video.mp4');
       document.body.appendChild(link);
       link.click();
@@ -353,7 +357,18 @@ export default function App() {
         }),
       });
       const data = await parseApiJson(res, 'Failed to start download.');
+      if (data.status === 'error') {
+        throw new Error(data.error || 'Failed to download media.');
+      }
       setDownloadJobs((prev) => [data, ...prev.slice(0, 29)]);
+      if (
+        data.status === 'completed' &&
+        data.job_id &&
+        !triggeredAutoSaveIds.current.has(data.job_id)
+      ) {
+        triggeredAutoSaveIds.current.add(data.job_id);
+        triggerStaggeredBrowserSaves([data]);
+      }
     } catch (err) {
       setAnalysisError(formatUserFacingError(err, 'Failed to start download.'));
     }

@@ -2,6 +2,7 @@ import asyncio
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -231,15 +232,43 @@ def get_batch_download_progress(payload: BatchProgressRequest):
 
 
 @app.get("/api/file/{job_id}")
-def download_completed_file(job_id: str):
+def download_completed_file(
+    job_id: str,
+    url: Optional[str] = None,
+    quality: str = "original",
+    title: Optional[str] = None,
+    clip_start: Optional[str] = None,
+    clip_end: Optional[str] = None,
+    subtitles: bool = False,
+    audio_format: str = "m4a",
+):
     try:
         safe_id = validate_uuid(job_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     job = download_manager.get_job_internal(safe_id)
+    if (not job or not job.get("file_path") or not Path(job["file_path"]).exists()) and url:
+        try:
+            job = download_manager.download_on_demand(
+                job_id=safe_id,
+                url=url,
+                quality=quality,
+                title=title,
+                clip_start=clip_start,
+                clip_end=clip_end,
+                subtitles=subtitles,
+                audio_format=audio_format,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     if not job:
         raise HTTPException(status_code=404, detail="Download job not found.")
+    if job["status"] == "error":
+        raise HTTPException(status_code=422, detail=job.get("error") or "Download failed.")
     if job["status"] != "completed" or not job.get("file_path"):
         raise HTTPException(status_code=400, detail="File is not ready for download yet.")
 
@@ -278,5 +307,5 @@ def download_completed_file(job_id: str):
 
 # Mount built frontend if available for single-port production deployment
 DIST_DIR = BASE_DIR / "dist"
-if DIST_DIR.exists():
+if not settings.IS_SERVERLESS and DIST_DIR.exists():
     app.mount("/", StaticFiles(directory=str(DIST_DIR), html=True), name="frontend")
