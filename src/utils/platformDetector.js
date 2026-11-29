@@ -131,9 +131,26 @@ function matchSocialPlatformId(host) {
   return null;
 }
 
+const INVISIBLE_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]+/g;
+
+export function extractCleanUrl(rawInput) {
+  const cleaned = String(rawInput || '').replace(INVISIBLE_CHARS_RE, '').trim();
+  if (!cleaned) {
+    return '';
+  }
+
+  // If the clipboard contains social share caption text around an http(s) link, extract the URL
+  const httpMatch = cleaned.match(/https?:\/\/[^\s"'<>]+/i);
+  if (httpMatch) {
+    return httpMatch[0].replace(/[.,;!?)+]+$/, '');
+  }
+
+  return cleaned;
+}
+
 export function detectPlatformClient(rawUrl) {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) {
+  const trimmed = extractCleanUrl(rawUrl);
+  if (!trimmed || /\s/.test(trimmed)) {
     return null;
   }
 

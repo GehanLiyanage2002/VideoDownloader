@@ -2,7 +2,7 @@ import re
 from urllib.parse import urlparse, parse_qs
 from typing import Dict, Any, Optional
 
-from backend.core.security import validate_safe_public_url
+from backend.core.security import sanitize_raw_url, validate_safe_public_url
 
 PLATFORM_CONFIGS: Dict[str, Dict[str, Any]] = {
     "youtube_playlist": {
@@ -155,7 +155,7 @@ def detect_platform(url: str) -> Dict[str, Any]:
     Auto-detects the social media platform, media sub-type (Video, Short, Reel, Playlist),
     and playlist parameters from a raw user URL while enforcing SSRF safety.
     """
-    cleaned_url = (url or "").strip()
+    cleaned_url = sanitize_raw_url(url)
     if not cleaned_url:
         return _invalid_response("", "Unknown")
 

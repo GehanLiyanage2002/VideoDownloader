@@ -7,6 +7,7 @@ import React from 'react';
 import ReactDOMServer from 'react-dom/server';
 import {
   detectPlatformClient,
+  extractCleanUrl,
   SUPPORTED_PLATFORMS,
 } from '../src/utils/platformDetector.js';
 
@@ -112,6 +113,27 @@ test('Frontend Platform Detector — Social Platforms & Universal Fallback', () 
 
   const tiktok = detectPlatformClient('https://www.tiktok.com/@user/video/98765');
   assert.equal(tiktok.id, 'tiktok');
+
+  const tiktokShort = detectPlatformClient('https://vt.tiktok.com/ZSsytN2DV/');
+  assert.equal(tiktokShort.valid, true);
+  assert.equal(tiktokShort.id, 'tiktok');
+  assert.equal(tiktokShort.normalizedUrl, 'https://vt.tiktok.com/ZSsytN2DV/');
+
+  const tiktokWithZeroWidth = detectPlatformClient('\u200Bhttps://vt.tiktok.com/ZSsytN2DV/\u200F');
+  assert.equal(tiktokWithZeroWidth.valid, true);
+  assert.equal(tiktokWithZeroWidth.id, 'tiktok');
+  assert.equal(tiktokWithZeroWidth.normalizedUrl, 'https://vt.tiktok.com/ZSsytN2DV/');
+
+  const tiktokShareSnippet = detectPlatformClient(
+    'Check out this TikTok video! https://vt.tiktok.com/ZSsytN2DV/ #fyp'
+  );
+  assert.equal(tiktokShareSnippet.valid, true);
+  assert.equal(tiktokShareSnippet.id, 'tiktok');
+  assert.equal(tiktokShareSnippet.normalizedUrl, 'https://vt.tiktok.com/ZSsytN2DV/');
+  assert.equal(
+    extractCleanUrl('Check out this TikTok video! https://vt.tiktok.com/ZSsytN2DV/ #fyp'),
+    'https://vt.tiktok.com/ZSsytN2DV/'
+  );
 
   const xPost = detectPlatformClient('https://x.com/user/status/12345');
   assert.equal(xPost.id, 'x');

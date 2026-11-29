@@ -13,6 +13,7 @@ def test_all_platforms():
         ("https://www.facebook.com/watch/?v=123456789", "facebook", False),
         ("https://www.instagram.com/reel/C123456789/", "instagram", False),
         ("https://www.tiktok.com/@creator/video/71234567890123", "tiktok", False),
+        ("https://vt.tiktok.com/ZSsytN2DV/", "tiktok", False),
         ("https://x.com/user/status/1800000000000", "x", False),
         ("https://www.threads.net/@user/post/C987654321", "threads", False),
         ("https://www.pornhub.com/view_video.php?viewkey=ph123456789", "pornhub", False),

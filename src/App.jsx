@@ -5,7 +5,7 @@ import VideoResultCard from './components/VideoResultCard';
 import PlaylistView from './components/PlaylistView';
 import DownloadQueue from './components/DownloadQueue';
 import PlatformGrid from './components/PlatformGrid';
-import { detectPlatformClient } from './utils/platformDetector';
+import { detectPlatformClient, extractCleanUrl } from './utils/platformDetector';
 import { AlertCircle } from 'lucide-react';
 
 const ACTIVE_STATUSES = new Set(['queued', 'downloading', 'merging']);
@@ -78,6 +78,44 @@ function triggerStaggeredBrowserSaves(completedJobs) {
       link.remove();
     }, idx * 600);
   });
+}
+
+async function parseApiJson(res, fallbackErrorMsg) {
+  const rawText = await res.text();
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!res.ok) {
+    const detail =
+      (data && (data.detail || data.message || data.error)) ||
+      (res.status >= 500
+        ? 'Backend server is unreachable or encountered an error. Please make sure the backend server (python run.py) is running.'
+        : fallbackErrorMsg);
+    throw new Error(detail);
+  }
+
+  if (!data || typeof data !== 'object') {
+    throw new Error(
+      'Received an unexpected non-JSON response from the server. Please make sure the backend server (python run.py) is running.'
+    );
+  }
+
+  return data;
+}
+
+function formatUserFacingError(err, fallbackMsg) {
+  const msg = String(err?.message || '').trim();
+  if (!msg) return fallbackMsg;
+  if (/expected pattern|unexpected token|unexpected end of json|failed to fetch|load failed|networkerror/i.test(msg)) {
+    return 'Unable to connect to the backend video service. Please make sure the backend server (python run.py) is running and try again.';
+  }
+  return msg;
 }
 
 export default function App() {
@@ -236,7 +274,7 @@ export default function App() {
 
   const handleAnalyze = useCallback(
     async (inputUrl, playlistOverride = null) => {
-      const targetUrl = (inputUrl ?? url ?? '').trim();
+      const targetUrl = extractCleanUrl(inputUrl ?? url ?? '');
       if (!targetUrl) return;
 
       const clientDetected = detectPlatformClient(targetUrl);
@@ -244,6 +282,8 @@ export default function App() {
         setAnalysisError('Please enter a valid video or playlist link.');
         return;
       }
+
+      const normalizedTargetUrl = clientDetected.normalizedUrl || targetUrl;
 
       analyzeAbortRef.current?.abort();
       const controller = new AbortController();
@@ -257,23 +297,23 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            url: targetUrl,
+            url: normalizedTargetUrl,
             extract_playlist: playlistOverride,
           }),
           signal: controller.signal,
         });
 
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.detail || 'Could not load video details.');
-        }
+        const data = await parseApiJson(res, 'Could not load video details.');
 
         setAnalyzedMedia(data);
         setBackendOnline(true);
       } catch (err) {
         if (err.name === 'AbortError') return;
         setAnalysisError(
-          err.message || 'Unable to load this link. Please check the URL and try again.'
+          formatUserFacingError(
+            err,
+            'Unable to load this link. Please check the URL and try again.'
+          )
         );
       } finally {
         if (analyzeAbortRef.current === controller) {
@@ -295,12 +335,13 @@ export default function App() {
     audio_format = 'm4a',
   }) => {
     setAnalysisError(null);
+    const cleanTargetUrl = extractCleanUrl(targetUrl);
     try {
       const res = await fetch('/api/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          url: targetUrl,
+          url: cleanTargetUrl,
           quality: quality || selectedQuality,
           speed_boost_threads: speedThreads,
           title,
@@ -311,13 +352,10 @@ export default function App() {
           audio_format,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || 'Failed to start download.');
-      }
+      const data = await parseApiJson(res, 'Failed to start download.');
       setDownloadJobs((prev) => [data, ...prev.slice(0, 29)]);
     } catch (err) {
-      setAnalysisError(err.message || 'Failed to start download.');
+      setAnalysisError(formatUserFacingError(err, 'Failed to start download.'));
     }
   };
 

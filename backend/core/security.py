@@ -1,3 +1,4 @@
+import re
 import time
 import uuid
 import socket
@@ -8,6 +9,10 @@ from typing import Dict, List, Tuple
 from pathlib import Path
 
 from backend.core.config import settings
+
+INVISIBLE_CHARS_RE = re.compile(
+    r"[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]+"
+)
 
 BLOCKED_HOSTNAMES = {
     "localhost",
@@ -35,16 +40,30 @@ def is_ip_disallowed(ip_str: str) -> bool:
         return True
 
 
+def sanitize_raw_url(url: str) -> str:
+    """Strips invisible Unicode control/formatting characters and extracts URL from share text if present."""
+    cleaned = INVISIBLE_CHARS_RE.sub("", url or "").strip()
+    if not cleaned:
+        return ""
+    if any(ch.isspace() for ch in cleaned):
+        match = re.search(r"https?://[^\s\"'<>]+", cleaned, re.IGNORECASE)
+        if match:
+            return match.group(0).rstrip(".,;!?)+")
+    return cleaned
+
+
 def validate_safe_public_url(url: str, resolve_dns: bool = False) -> str:
     """
     Validates a user-supplied URL to prevent SSRF (Server-Side Request Forgery)
     against internal networks, localhost, or cloud metadata endpoints.
     """
-    cleaned = (url or "").strip()
+    cleaned = sanitize_raw_url(url)
     if not cleaned:
         raise ValueError("URL cannot be empty.")
     if len(cleaned) > settings.MAX_URL_LENGTH:
         raise ValueError("URL exceeds maximum allowed length.")
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError("URL must not contain spaces.")
 
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() not in ("http", "https"):

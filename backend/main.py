@@ -1,4 +1,5 @@
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -259,13 +260,17 @@ def download_completed_file(job_id: str):
     else:
         media_type = "video/mp4"
     encoded_filename = quote(filename)
+    ascii_fallback = (
+        re.sub(r"[^\x20-\x7E]+", "", filename).replace('"', "").replace("\\", "").strip()
+        or f"video{suffix or '.mp4'}"
+    )
 
     return FileResponse(
         path=str(safe_file_path),
         media_type=media_type,
         filename=filename,
         headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}",
+            "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_filename}",
             "Cache-Control": "no-store",
         },
     )

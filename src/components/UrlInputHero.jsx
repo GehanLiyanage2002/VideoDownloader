@@ -7,6 +7,7 @@ import {
   Loader2,
   Link2,
 } from 'lucide-react';
+import { extractCleanUrl } from '../utils/platformDetector';
 
 export default function UrlInputHero({
   url,
@@ -23,7 +24,7 @@ export default function UrlInputHero({
     if (isAnalyzing) return;
     try {
       const text = await navigator.clipboard.readText();
-      const clean = text?.trim();
+      const clean = extractCleanUrl(text);
       if (clean) {
         setUrl(clean);
         onAnalyze(clean, null);
@@ -39,8 +40,12 @@ export default function UrlInputHero({
       clearTimeout(pasteTimerRef.current);
       pasteTimerRef.current = null;
     }
-    if (!url.trim() || isAnalyzing) return;
-    onAnalyze(url.trim(), extractPlaylistMode);
+    const clean = extractCleanUrl(url);
+    if (!clean || isAnalyzing) return;
+    if (clean !== url) {
+      setUrl(clean);
+    }
+    onAnalyze(clean, extractPlaylistMode);
   };
 
   return (
@@ -57,19 +62,23 @@ export default function UrlInputHero({
         </div>
 
         {/* Clean Input Form */}
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] focus-within:border-[var(--accent)] shadow-xs transition-colors p-1.5">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
               <div className="relative flex-1 flex items-center min-w-0">
                 <Link2 className="w-4 h-4 text-[var(--text-muted)] ml-3 shrink-0" />
                 <input
                   id="video-url-input"
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   onPaste={(e) => {
-                    const pastedText = e.clipboardData?.getData('text')?.trim();
+                    const rawPasted = e.clipboardData?.getData('text');
+                    const pastedText = extractCleanUrl(rawPasted);
                     if (pastedText) {
+                      e.preventDefault();
+                      setUrl(pastedText);
                       if (pasteTimerRef.current) clearTimeout(pasteTimerRef.current);
                       pasteTimerRef.current = setTimeout(() => {
                         onAnalyze(pastedText, null);

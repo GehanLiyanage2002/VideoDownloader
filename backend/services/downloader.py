@@ -628,6 +628,7 @@ class DownloadManager:
         ydl_opts.update({
             "format": self._build_format_selector(quality),
             "noplaylist": True,
+            "windowsfilenames": True,
             "outtmpl": str(job_folder / "%(title).100B [%(id)s].%(ext)s"),
             "progress_hooks": [progress_hook],
             "concurrent_fragment_downloads": threads,
