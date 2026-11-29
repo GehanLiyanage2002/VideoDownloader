@@ -106,6 +106,9 @@ function resolveSocialSubtype(platformId, host, path) {
     if (path.includes('/p/')) return 'Post';
     return 'Media';
   }
+  if (platformId === 'tiktok' && path.includes('/photo/')) {
+    return 'Photo / Audio';
+  }
   return 'Video';
 }
 

@@ -113,6 +113,11 @@ test('Frontend Platform Detector — Social Platforms & Universal Fallback', () 
 
   const tiktok = detectPlatformClient('https://www.tiktok.com/@user/video/98765');
   assert.equal(tiktok.id, 'tiktok');
+  assert.equal(tiktok.mediaSubtype, 'Video');
+
+  const tiktokPhoto = detectPlatformClient('https://www.tiktok.com/@user/photo/98765');
+  assert.equal(tiktokPhoto.id, 'tiktok');
+  assert.equal(tiktokPhoto.mediaSubtype, 'Photo / Audio');
 
   const tiktokShort = detectPlatformClient('https://vt.tiktok.com/ZSsytN2DV/');
   assert.equal(tiktokShort.valid, true);

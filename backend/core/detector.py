@@ -141,6 +141,8 @@ def _resolve_social_subtype(platform_key: str, host: str, path_lower: str) -> st
         if "fb.watch" in host or "/watch" in path_lower:
             return "Facebook Watch"
         return "Facebook Video"
+    if platform_key == "tiktok" and "/photo/" in path_lower:
+        return "TikTok Photo / Audio"
     subtypes = {
         "tiktok": "TikTok Video",
         "x": "X Post Video",

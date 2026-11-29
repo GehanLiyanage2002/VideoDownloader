@@ -269,6 +269,7 @@ class TestPlatformDetector(unittest.TestCase):
             ("https://www.facebook.com/watch/?v=12345", "facebook", "Facebook Watch"),
             ("https://www.facebook.com/reel/12345", "facebook", "Facebook Reel"),
             ("https://www.tiktok.com/@creator/video/123456789", "tiktok", "TikTok Video"),
+            ("https://www.tiktok.com/@creator/photo/123456789", "tiktok", "TikTok Photo / Audio"),
             ("https://vt.tiktok.com/ZSsytN2DV/", "tiktok", "TikTok Video"),
             ("\u200bhttps://vt.tiktok.com/ZSsytN2DV/\u200f", "tiktok", "TikTok Video"),
             ("Check out this video! https://vt.tiktok.com/ZSsytN2DV/ #fyp", "tiktok", "TikTok Video"),

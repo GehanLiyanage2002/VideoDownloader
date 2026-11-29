@@ -1,6 +1,7 @@
 import base64
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -36,14 +37,91 @@ def get_ffmpeg_path() -> Optional[str]:
 
 
 FFMPEG_PATH = get_ffmpeg_path()
-_QJS_LINUX_URL = "https://github.com/quickjs-ng/quickjs/releases/download/v0.9.0/qjs-linux-x86_64"
+_QJS_LINUX_URL = "https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-linux-x86_64"
+
+
+def _install_tiktok_photo_support() -> None:
+    """
+    Extends yt-dlp's TikTok extractor to support TikTok Photo Mode (/photo/<id>) URLs
+    and extract slide images from imagePost alongside the background audio track.
+    """
+    try:
+        from yt_dlp.extractor.tiktok import TikTokIE, TikTokBaseIE
+
+        if "/photo" not in TikTokIE._VALID_URL:
+            TikTokIE._VALID_URL = TikTokIE._VALID_URL.replace("/video)", "/(?:video|photo))")
+            if "_VALID_URL_RE" in TikTokIE.__dict__:
+                delattr(TikTokIE, "_VALID_URL_RE")
+
+        try:
+            from yt_dlp.extractor import lazy_extractors
+            lazy_cls = getattr(lazy_extractors, "TikTokIE", None)
+            if lazy_cls and "/photo" not in getattr(lazy_cls, "_VALID_URL", ""):
+                lazy_cls._VALID_URL = lazy_cls._VALID_URL.replace("/video)", "/(?:video|photo))")
+                if "_VALID_URL_RE" in lazy_cls.__dict__:
+                    delattr(lazy_cls, "_VALID_URL_RE")
+        except Exception:
+            pass
+
+        orig_parse_web = getattr(TikTokBaseIE, "_parse_aweme_video_web", None)
+        if orig_parse_web and not getattr(orig_parse_web, "_omnistream_patched", False):
+            def _patched_parse_aweme_video_web(self_ie, aweme_detail, webpage_url, video_id, extract_flat=False):
+                res = orig_parse_web(self_ie, aweme_detail, webpage_url, video_id, extract_flat=extract_flat)
+                if not isinstance(res, dict) or not isinstance(aweme_detail, dict):
+                    return res
+
+                image_post = aweme_detail.get("imagePost") or {}
+                raw_images = image_post.get("images") or []
+                slide_urls: List[str] = []
+
+                for img_item in raw_images:
+                    if not isinstance(img_item, dict):
+                        continue
+                    url_list = (
+                        (img_item.get("imageURL") or {}).get("urlList")
+                        or (img_item.get("display_image") or {}).get("url_list")
+                        or []
+                    )
+                    chosen = None
+                    for candidate in url_list:
+                        if isinstance(candidate, str) and candidate.startswith("http"):
+                            if any(ext in candidate.lower() for ext in (".jpeg", ".jpg", ".png")):
+                                chosen = candidate
+                                break
+                            if not chosen:
+                                chosen = candidate
+                    if chosen:
+                        slide_urls.append(chosen)
+
+                if slide_urls:
+                    res["slideshow_images"] = slide_urls
+                    thumbs = list(res.get("thumbnails") or [])
+                    for idx, s_url in enumerate(slide_urls):
+                        thumbs.append({"id": f"slide_{idx}", "url": s_url, "preference": 10 - idx})
+                    res["thumbnails"] = thumbs
+                    if not res.get("thumbnail"):
+                        res["thumbnail"] = slide_urls[0]
+                    if not res.get("duration"):
+                        music_dur = (aweme_detail.get("music") or {}).get("duration")
+                        res["duration"] = int(music_dur) if music_dur else max(10, len(slide_urls) * 3)
+
+                return res
+
+            _patched_parse_aweme_video_web._omnistream_patched = True  # type: ignore[attr-defined]
+            TikTokBaseIE._parse_aweme_video_web = _patched_parse_aweme_video_web
+    except Exception as exc:
+        logger.debug("TikTok photo mode patch skipped: %s", exc)
+
+
+_install_tiktok_photo_support()
 
 
 def _resolve_js_runtimes() -> Dict[str, Dict[str, Any]]:
     """
     Configures yt-dlp JS runtimes (deno, node, bun, quickjs) required for solving
-    YouTube EJS n/signature challenges. On Linux serverless containers without a
-    pre-installed JS engine, caches a 2 MB static QuickJS-NG binary in DOWNLOAD_DIR.
+    YouTube EJS n/signature challenges. On Linux serverless containers, always
+    provides a static QuickJS-NG v0.18.0 binary in DOWNLOAD_DIR so challenge solving
+    succeeds even if the container lacks Node >= 22 or Deno.
     """
     runtimes: Dict[str, Dict[str, Any]] = {
         "deno": {},
@@ -51,11 +129,9 @@ def _resolve_js_runtimes() -> Dict[str, Dict[str, Any]]:
         "bun": {},
         "quickjs": {},
     }
-    if any(shutil.which(cmd) for cmd in ("deno", "node", "bun", "qjs")):
-        return runtimes
 
     if sys.platform.startswith("linux"):
-        qjs_bin = settings.DOWNLOAD_DIR / ".qjs_bin"
+        qjs_bin = settings.DOWNLOAD_DIR / ".qjs_v018_bin"
         try:
             if not qjs_bin.exists() or qjs_bin.stat().st_size < 100_000:
                 urllib.request.urlretrieve(_QJS_LINUX_URL, str(qjs_bin))
@@ -337,12 +413,19 @@ class DownloadManager:
         return None
 
     def _base_ydl_opts(self) -> Dict[str, Any]:
+        cache_dir = settings.DOWNLOAD_DIR / ".ydl_cache"
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cache_opt: Any = str(cache_dir)
+        except OSError:
+            cache_opt = False
+
         opts: Dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
             "nocheckcertificate": False,
             "geo_bypass": True,
-            "cachedir": False,
+            "cachedir": cache_opt,
             "socket_timeout": settings.SOCKET_TIMEOUT,
             "max_filesize": settings.MAX_FILESIZE_BYTES,
             "js_runtimes": _resolve_js_runtimes(),
@@ -350,13 +433,12 @@ class DownloadManager:
             "extractor_args": {
                 "youtube": {
                     "player_client": [
-                        "default",
                         "tv_samsung",
                         "web_embedded",
-                        "web_safari",
                         "mweb",
                         "visionos",
                         "ios",
+                        "web",
                     ],
                 },
             },
@@ -369,6 +451,44 @@ class DownloadManager:
         if settings.PROXY_URL:
             opts["proxy"] = settings.PROXY_URL
         return opts
+
+    def _extract_info_with_fallback(
+        self,
+        url: str,
+        ydl_opts: Dict[str, Any],
+        download: bool = False,
+    ) -> Tuple[Dict[str, Any], Optional[Path]]:
+        """
+        Extracts media info (and optionally downloads). If a TikTok /photo/ URL is passed,
+        normalizes it for extraction; if a cookie-authenticated YouTube session hits
+        SABR/format restrictions, automatically retries with cookieless HLS clients.
+        """
+        extract_url = url
+        if "tiktok.com/" in extract_url.lower() and "/photo/" in extract_url:
+            extract_url = extract_url.replace("/photo/", "/video/")
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(extract_url, download=download)
+                prepared = Path(ydl.prepare_filename(info)) if (download and info) else None
+                return info, prepared
+        except Exception as first_exc:
+            if ydl_opts.get("cookiefile") and ("youtube.com" in extract_url or "youtu.be" in extract_url):
+                fallback_opts = dict(ydl_opts)
+                fallback_opts.pop("cookiefile", None)
+                fallback_opts["extractor_args"] = {
+                    "youtube": {
+                        "player_client": ["visionos", "ios", "tv_samsung", "web_embedded"],
+                    },
+                }
+                try:
+                    with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                        info = ydl.extract_info(extract_url, download=download)
+                        prepared = Path(ydl.prepare_filename(info)) if (download and info) else None
+                        return info, prepared
+                except Exception:
+                    pass
+            raise first_exc
 
     def cleanup_expired_files(self) -> None:
         """Deletes temporary downloaded files and ZIP bundles older than FILE_RETENTION_SECONDS."""
@@ -432,8 +552,7 @@ class DownloadManager:
         else:
             ydl_opts["noplaylist"] = True
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(normalized_url, download=False)
+        info, _ = self._extract_info_with_fallback(normalized_url, ydl_opts, download=False)
 
         if not info:
             raise ValueError("Unable to extract media information from the provided URL.")
@@ -497,9 +616,22 @@ class DownloadManager:
     ) -> Dict[str, Any]:
         duration = info.get("duration")
         formats = info.get("formats") or []
+        has_video_stream = any(f.get("vcodec") not in (None, "none") for f in formats)
+        is_photo_audio_post = bool(info.get("slideshow_images")) or (
+            detection["platform_id"] == "tiktok" and bool(formats) and not has_video_stream
+        )
+        if is_photo_audio_post:
+            detection = dict(detection)
+            detection["media_subtype"] = "TikTok Photo / Audio"
+
         quality_meta = build_quality_options(formats, duration)
         thumbs = info.get("thumbnails") or []
-        thumbnail = info.get("thumbnail") or (thumbs[-1].get("url") if thumbs else None)
+        slide_imgs = info.get("slideshow_images") or []
+        thumbnail = (
+            (slide_imgs[0] if slide_imgs else None)
+            or info.get("thumbnail")
+            or (thumbs[-1].get("url") if thumbs else None)
+        )
         uploader = (
             info.get("uploader")
             or info.get("channel")
@@ -526,18 +658,18 @@ class DownloadManager:
     def _build_format_selector(self, quality: str) -> str:
         has_ffmpeg = bool(FFMPEG_PATH)
         selectors_ffmpeg = {
-            "480p": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=480]+bestaudio/best[height<=480]/best*[height<=480]/bestvideo*+bestaudio/best*",
-            "720p": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=720]+bestaudio/best[height<=720]/best*[height<=720]/bestvideo*+bestaudio/best*",
-            "1080p": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=1080]+bestaudio/best[height<=1080]/best*[height<=1080]/bestvideo*+bestaudio/best*",
+            "480p": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=480]+bestaudio/best[height<=480]/best*[height<=480]/bestvideo*+bestaudio/bestaudio/best*",
+            "720p": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=720]+bestaudio/best[height<=720]/best*[height<=720]/bestvideo*+bestaudio/bestaudio/best*",
+            "1080p": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=1080]+bestaudio/best[height<=1080]/best*[height<=1080]/bestvideo*+bestaudio/bestaudio/best*",
             "audio": "bestaudio[ext=m4a]/bestaudio/best*",
-            "original": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo*+bestaudio/best/best*",
+            "original": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo*+bestaudio/best/bestaudio/best*",
         }
         selectors_progressive = {
-            "480p": "best[height<=480][ext=mp4]/best*[height<=480]/best/best*",
-            "720p": "best[height<=720][ext=mp4]/best*[height<=720]/best/best*",
-            "1080p": "best[height<=1080][ext=mp4]/best*[height<=1080]/best/best*",
+            "480p": "best[height<=480][ext=mp4]/best*[height<=480]/best/bestaudio/best*",
+            "720p": "best[height<=720][ext=mp4]/best*[height<=720]/best/bestaudio/best*",
+            "1080p": "best[height<=1080][ext=mp4]/best*[height<=1080]/best/bestaudio/best*",
             "audio": "bestaudio[ext=m4a]/bestaudio/best*",
-            "original": "best[ext=mp4]/best/best*",
+            "original": "best[ext=mp4]/best/bestaudio/best*",
         }
         table = selectors_ffmpeg if has_ffmpeg else selectors_progressive
         return table.get(quality, table["original"])
@@ -798,6 +930,127 @@ class DownloadManager:
 
         return ydl_opts
 
+    def _render_slideshow_video(
+        self,
+        info: Dict[str, Any],
+        audio_file: Path,
+        job_folder: Path,
+        quality: str,
+    ) -> Path:
+        """
+        Synthesizes an MP4 video from TikTok Photo Mode / image post slides and the
+        downloaded background audio stream using FFmpeg.
+        """
+        if not FFMPEG_PATH:
+            return audio_file
+
+        slide_urls: List[str] = list(info.get("slideshow_images") or [])
+        if not slide_urls:
+            thumbs = info.get("thumbnails") or []
+            thumb_url = info.get("thumbnail") or (thumbs[-1].get("url") if thumbs else None)
+            if thumb_url:
+                slide_urls = [thumb_url]
+
+        if not slide_urls:
+            return audio_file
+
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Referer": info.get("webpage_url") or "https://www.tiktok.com/",
+        }
+
+        image_paths: List[Path] = []
+        for idx, img_url in enumerate(slide_urls[:12]):
+            try:
+                safe_img_url = validate_safe_public_url(img_url, resolve_dns=False)
+                req = urllib.request.Request(safe_img_url, headers=headers)
+                img_path = job_folder / f"slide_{idx:02d}.jpg"
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    img_bytes = resp.read()
+                    if img_bytes:
+                        img_path.write_bytes(img_bytes)
+                        image_paths.append(img_path)
+            except Exception as exc:
+                logger.debug("Failed to download slide image %s: %s", img_url, exc)
+
+        if not image_paths:
+            return audio_file
+
+        res_map = {
+            "480p": (480, 854),
+            "720p": (720, 1280),
+            "1080p": (1080, 1920),
+            "original": (1080, 1920),
+        }
+        target_w, target_h = res_map.get(quality, (1080, 1920))
+        vf_filter = (
+            f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+        )
+        output_mp4 = job_folder / f"slideshow_{info.get('id') or 'video'}.mp4"
+
+        try:
+            if len(image_paths) == 1:
+                cmd = [
+                    FFMPEG_PATH,
+                    "-y",
+                    "-loop", "1",
+                    "-framerate", "2",
+                    "-i", str(image_paths[0]),
+                    "-i", str(audio_file),
+                    "-vf", vf_filter,
+                    "-c:v", "libx264",
+                    "-tune", "stillimage",
+                    "-preset", "ultrafast",
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-shortest",
+                    "-movflags", "+faststart",
+                    str(output_mp4),
+                ]
+            else:
+                total_dur = float(info.get("duration") or (len(image_paths) * 3.0))
+                slide_dur = max(2.0, total_dur / len(image_paths))
+                concat_file = job_folder / "slides_concat.txt"
+                lines: List[str] = []
+                for p in image_paths:
+                    escaped = str(p.resolve()).replace("'", "'\\''")
+                    lines.append(f"file '{escaped}'")
+                    lines.append(f"duration {slide_dur:.2f}")
+                escaped_last = str(image_paths[-1].resolve()).replace("'", "'\\''")
+                lines.append(f"file '{escaped_last}'")
+                concat_file.write_text("\n".join(lines), encoding="utf-8")
+
+                cmd = [
+                    FFMPEG_PATH,
+                    "-y",
+                    "-f", "concat",
+                    "-safe", "0",
+                    "-i", str(concat_file),
+                    "-i", str(audio_file),
+                    "-vf", vf_filter,
+                    "-r", "2",
+                    "-c:v", "libx264",
+                    "-tune", "stillimage",
+                    "-preset", "ultrafast",
+                    "-c:a", "aac",
+                    "-b:a", "192k",
+                    "-shortest",
+                    "-movflags", "+faststart",
+                    str(output_mp4),
+                ]
+
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+            if output_mp4.exists() and output_mp4.stat().st_size > 0:
+                return output_mp4
+        except Exception as exc:
+            logger.debug("Slideshow video synthesis fallback to audio: %s", exc)
+
+        return audio_file
+
     def _run_download_worker(self, job_id: str) -> None:
         with self.lock:
             job = self.jobs.get(job_id)
@@ -826,14 +1079,31 @@ class DownloadManager:
         ydl_opts = self._configure_worker_ydl_opts(job_snapshot, job_folder, progress_hook)
 
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                prepared_path = Path(ydl.prepare_filename(info))
+            info, prepared_path = self._extract_info_with_fallback(url, ydl_opts, download=True)
+            if not prepared_path:
+                prepared_path = job_folder / "video.mp4"
 
             if job_id in self.cancelled_jobs:
                 raise DownloadCancelled("Cancelled by user.")
 
             final_file = self._locate_output_file(prepared_path, job_folder)
+
+            # If this is an image/photo post with background audio (e.g. TikTok Photo Mode)
+            # and the user requested a video tier, synthesize an MP4 video from the image(s) + audio.
+            formats = info.get("formats") or []
+            has_video_stream = any(f.get("vcodec") not in (None, "none") for f in formats)
+            is_audio_only_download = (
+                info.get("vcodec") in (None, "none")
+                and (bool(info.get("slideshow_images")) or (bool(formats) and not has_video_stream))
+            ) or final_file.suffix.lower() in (".m4a", ".mp3", ".aac", ".opus", ".ogg", ".wav")
+
+            if quality != "audio" and is_audio_only_download and FFMPEG_PATH:
+                with self.lock:
+                    current = self.jobs.get(job_id)
+                    if current:
+                        current["status"] = "merging"
+                        current["speed_human"] = "Rendering video..."
+                final_file = self._render_slideshow_video(info, final_file, job_folder, quality)
             clean_title = sanitize_filename(info.get("title") or job["title"])
             ext = final_file.suffix.lstrip(".") or ("m4a" if quality == "audio" else "mp4")
             quality_tag = "ORIGINAL" if quality == "original" else quality.upper()
