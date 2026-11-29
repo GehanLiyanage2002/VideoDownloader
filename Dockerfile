@@ -9,7 +9,7 @@ RUN useradd -m -u 10001 appuser \
 
 # Install Python dependencies (includes static FFmpeg via imageio-ffmpeg)
 COPY --chown=appuser:appuser requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt "fastapi>=0.115.0" "uvicorn>=0.30.0" "pydantic>=2.8.0"
 
 # Copy backend application and pre-built production frontend assets
 COPY --chown=appuser:appuser backend ./backend

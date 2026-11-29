@@ -4,7 +4,8 @@
   "regions": ["sfo1"],
   "functions": {
     "api/index.py": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "excludeFiles": "{node_modules,src,dist,public,tests,downloads}/**"
     }
   },
   "rewrites": [
