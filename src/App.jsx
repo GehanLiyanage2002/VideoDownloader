@@ -9,6 +9,20 @@ import { detectPlatformClient } from './utils/platformDetector';
 import { AlertCircle } from 'lucide-react';
 
 const ACTIVE_STATUSES = new Set(['queued', 'downloading', 'merging']);
+const STORAGE_KEYS = {
+  THEME: 'omnistream_dark_mode',
+  THREADS: 'omnistream_speed_threads',
+  JOBS: 'omnistream_recent_jobs',
+};
+
+function loadStoredJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function hasJobChanged(existing, updated) {
   return (
@@ -69,16 +83,29 @@ function triggerStaggeredBrowserSaves(completedJobs) {
 export default function App() {
   const [url, setUrl] = useState('');
   const [extractPlaylistMode, setExtractPlaylistMode] = useState(null);
-  const [speedThreads, setSpeedThreads] = useState(8);
+  const [speedThreads, setSpeedThreads] = useState(() =>
+    loadStoredJson(STORAGE_KEYS.THREADS, 8)
+  );
   const [selectedQuality, setSelectedQuality] = useState('original');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState(null);
   const [analyzedMedia, setAnalyzedMedia] = useState(null);
-  const [downloadJobs, setDownloadJobs] = useState([]);
+  const [downloadJobs, setDownloadJobs] = useState(() =>
+    loadStoredJson(STORAGE_KEYS.JOBS, [])
+  );
+  const [isZipping, setIsZipping] = useState(false);
   const [backendOnline, setBackendOnline] = useState(false);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(() =>
+    loadStoredJson(STORAGE_KEYS.THEME, false)
+  );
 
-  const triggeredAutoSaveIds = useRef(new Set());
+  const triggeredAutoSaveIds = useRef(
+    new Set(
+      loadStoredJson(STORAGE_KEYS.JOBS, [])
+        .filter((j) => j.status === 'completed')
+        .map((j) => j.job_id)
+    )
+  );
   const jobsRef = useRef([]);
   const analyzeAbortRef = useRef(null);
 
@@ -89,10 +116,31 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
+    try {
+      localStorage.setItem(STORAGE_KEYS.THEME, JSON.stringify(darkMode));
+    } catch {
+      // ignore storage quota errors
+    }
   }, [darkMode]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.THREADS, JSON.stringify(speedThreads));
+    } catch {
+      // ignore
+    }
+  }, [speedThreads]);
+
+  useEffect(() => {
     jobsRef.current = downloadJobs;
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.JOBS,
+        JSON.stringify(downloadJobs.slice(0, 20))
+      );
+    } catch {
+      // ignore
+    }
   }, [downloadJobs]);
 
   const hasActiveJobs = useMemo(
@@ -241,7 +289,12 @@ export default function App() {
     quality,
     title,
     platform_id,
+    clip_start = null,
+    clip_end = null,
+    subtitles = false,
+    audio_format = 'm4a',
   }) => {
+    setAnalysisError(null);
     try {
       const res = await fetch('/api/download', {
         method: 'POST',
@@ -252,6 +305,10 @@ export default function App() {
           speed_boost_threads: speedThreads,
           title,
           platform_id,
+          clip_start,
+          clip_end,
+          subtitles,
+          audio_format,
         }),
       });
       const data = await res.json();
@@ -277,13 +334,62 @@ export default function App() {
     }
   };
 
+  const handleCancelJob = async (jobId) => {
+    try {
+      const res = await fetch(`/api/cancel/${jobId}`, { method: 'POST' });
+      if (res.ok) {
+        const updated = await res.json();
+        setDownloadJobs((prev) =>
+          prev.map((j) => (j.job_id === jobId ? { ...j, ...updated } : j))
+        );
+      }
+    } catch {
+      // Fallback: mark cancelled locally
+      setDownloadJobs((prev) =>
+        prev.map((j) =>
+          j.job_id === jobId ? { ...j, status: 'cancelled' } : j
+        )
+      );
+    }
+  };
+
+  const handleDownloadZip = async (jobIds) => {
+    if (!jobIds || jobIds.length < 2 || isZipping) return;
+    setIsZipping(true);
+    setAnalysisError(null);
+    try {
+      const res = await fetch('/api/zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ job_ids: jobIds }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || 'Could not create ZIP archive.');
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.setAttribute('download', 'OmniStream_Downloads.zip');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    } catch (err) {
+      setAnalysisError(err.message || 'Failed to download ZIP bundle.');
+    } finally {
+      setIsZipping(false);
+    }
+  };
+
   const handleRemoveJob = (jobId) => {
     setDownloadJobs((prev) => prev.filter((j) => j.job_id !== jobId));
   };
 
   const handleClearCompleted = () => {
     setDownloadJobs((prev) =>
-      prev.filter((j) => j.status !== 'completed' && j.status !== 'error')
+      prev.filter((j) => ACTIVE_STATUSES.has(j.status))
     );
   };
 
@@ -343,7 +449,10 @@ export default function App() {
         <DownloadQueue
           jobs={downloadJobs}
           onRemoveJob={handleRemoveJob}
+          onCancelJob={handleCancelJob}
           onClearCompleted={handleClearCompleted}
+          onDownloadZip={handleDownloadZip}
+          isZipping={isZipping}
         />
 
         <PlatformGrid onSelectSample={handleSelectPlatformSample} />

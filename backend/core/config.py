@@ -16,13 +16,13 @@ def _parse_origins() -> List[str]:
 
 
 class Settings:
-    PROJECT_NAME: str = "OmniStream Turbo Video Downloader"
-    VERSION: str = "2.1.0"
+    PROJECT_NAME: str = "OmniStream Video Downloader"
+    VERSION: str = "2.2.0"
     API_PREFIX: str = "/api"
     DOWNLOAD_DIR: Path = DOWNLOAD_DIR
     ALLOWED_ORIGINS: List[str] = _parse_origins()
 
-    # Concurrency & Turbo Speed configuration
+    # Concurrency & Speed configuration
     DEFAULT_CONCURRENT_FRAGMENTS: int = int(os.getenv("DEFAULT_THREADS", "8"))
     MAX_CONCURRENT_FRAGMENTS: int = int(os.getenv("MAX_THREADS", "16"))
     MAX_CONCURRENT_DOWNLOAD_JOBS: int = int(os.getenv("MAX_DOWNLOAD_WORKERS", "3"))
@@ -30,6 +30,10 @@ class Settings:
     SOCKET_TIMEOUT: int = 25
     RETRIES: int = 5
     FRAGMENT_RETRIES: int = 5
+
+    # Cache & Optional Cookies
+    ANALYZE_CACHE_TTL_SECONDS: int = int(os.getenv("ANALYZE_CACHE_TTL", "300"))
+    COOKIES_FILE: str = os.getenv("COOKIES_FILE", "").strip()
 
     # Security & Resource protection limits for public internet deployment
     MAX_URL_LENGTH: int = 2048

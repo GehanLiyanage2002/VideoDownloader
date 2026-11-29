@@ -3,13 +3,15 @@ import re
 import time
 import uuid
 import shutil
+import zipfile
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 
 import yt_dlp
+from yt_dlp.utils import DownloadCancelled, download_range_func
 
 from backend.core.config import settings
 from backend.core.detector import detect_platform
@@ -59,6 +61,21 @@ def format_duration(seconds: Optional[float]) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
+def parse_timestamp_seconds(raw: Optional[str]) -> Optional[float]:
+    """Parses 'MM:SS', 'HH:MM:SS', or numeric seconds string into float seconds."""
+    if not raw or not str(raw).strip():
+        return None
+    cleaned = str(raw).strip()
+    if not re.match(r"^\d+(:\d{1,2}){0,2}(\.\d+)?$", cleaned):
+        raise ValueError(f"Invalid timestamp '{cleaned}'. Use MM:SS or HH:MM:SS.")
+    parts = [float(p) for p in cleaned.split(":")]
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
 def sanitize_filename(name: str) -> str:
     cleaned = re.sub(r'[\\/*?:"<>|]+', "", name or "video")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -84,6 +101,7 @@ def _compute_stream_metrics(
     max_height = 0
     max_fps = 30
     best_orig = 0
+    best_1080 = 0
     best_720 = 0
     best_480 = 0
 
@@ -99,6 +117,8 @@ def _compute_stream_metrics(
         max_height = max(max_height, height)
         max_fps = max(max_fps, fps)
         best_orig = max(best_orig, total_est)
+        if height <= 1080:
+            best_1080 = max(best_1080, total_est)
         if height <= 720:
             best_720 = max(best_720, total_est)
         if height <= 480:
@@ -106,6 +126,7 @@ def _compute_stream_metrics(
 
     if duration and duration > 0:
         best_orig = best_orig or int(duration * 450 * 1024)
+        best_1080 = best_1080 or int(duration * 340 * 1024)
         best_720 = best_720 or int(duration * 220 * 1024)
         best_480 = best_480 or int(duration * 115 * 1024)
         best_audio = best_audio or int(duration * 20 * 1024)
@@ -114,6 +135,7 @@ def _compute_stream_metrics(
         "max_height": max_height,
         "max_fps": max_fps,
         "best_orig": best_orig,
+        "best_1080": best_1080,
         "best_720": best_720,
         "best_480": best_480,
         "best_audio": best_audio,
@@ -136,7 +158,7 @@ def build_quality_options(
     formats: List[Dict[str, Any]],
     duration: Optional[float],
 ) -> Dict[str, Any]:
-    """Builds the 480p, 720p, Original Quality, and Audio Track presets."""
+    """Builds Original, 1080p, 720p, 480p, and Audio presets."""
     metrics = _compute_stream_metrics(formats or [], duration)
     max_res_label = _format_resolution_label(metrics["max_height"])
     max_fps = metrics["max_fps"]
@@ -144,10 +166,10 @@ def build_quality_options(
     qualities = [
         {
             "id": "original",
-            "label": "Original Quality",
+            "label": "Original",
             "badge": f"MAX • {max_res_label}",
             "resolution": max_res_label,
-            "description": "Uncompressed highest source stream available from platform CDN",
+            "description": "Highest native stream from source",
             "ext": "mp4",
             "estimated_size_bytes": metrics["best_orig"] or None,
             "estimated_size_human": format_bytes(metrics["best_orig"]) or "Auto",
@@ -155,11 +177,23 @@ def build_quality_options(
             "recommended": True,
         },
         {
+            "id": "1080p",
+            "label": "1080p",
+            "badge": "Full HD",
+            "resolution": "1920×1080",
+            "description": "Full HD clarity",
+            "ext": "mp4",
+            "estimated_size_bytes": metrics["best_1080"] or None,
+            "estimated_size_human": format_bytes(metrics["best_1080"]) or "Auto",
+            "fps": min(max_fps, 60) if max_fps else 30,
+            "recommended": False,
+        },
+        {
             "id": "720p",
-            "label": "720p HD",
-            "badge": "HD • Fast",
-            "resolution": "1280×720 (720p)",
-            "description": "Balanced high-definition clarity and mobile-friendly file size",
+            "label": "720p",
+            "badge": "HD",
+            "resolution": "1280×720",
+            "description": "Balanced HD and file size",
             "ext": "mp4",
             "estimated_size_bytes": metrics["best_720"] or None,
             "estimated_size_human": format_bytes(metrics["best_720"]) or "Auto",
@@ -168,10 +202,10 @@ def build_quality_options(
         },
         {
             "id": "480p",
-            "label": "480p Standard",
-            "badge": "SD • Data Saver",
-            "resolution": "854×480 (480p)",
-            "description": "Compact size for ultra-fast downloading and low mobile data usage",
+            "label": "480p",
+            "badge": "Standard",
+            "resolution": "854×480",
+            "description": "Compact size for quick saving",
             "ext": "mp4",
             "estimated_size_bytes": metrics["best_480"] or None,
             "estimated_size_human": format_bytes(metrics["best_480"]) or "Auto",
@@ -180,10 +214,10 @@ def build_quality_options(
         },
         {
             "id": "audio",
-            "label": "Audio Track Only",
-            "badge": "HQ Audio",
-            "resolution": "High Bitrate M4A/MP3",
-            "description": "Extract original audio stream directly without video track",
+            "label": "Audio",
+            "badge": "Audio Only",
+            "resolution": "M4A / MP3",
+            "description": "Direct audio track extraction",
             "ext": "m4a",
             "estimated_size_bytes": metrics["best_audio"] or None,
             "estimated_size_human": format_bytes(metrics["best_audio"]) or "Auto",
@@ -230,12 +264,14 @@ def _format_playlist_entry(idx: int, entry: Dict[str, Any], default_uploader: Op
 
 class DownloadManager:
     """
-    Manages video analysis, bounded multi-connection download tasks,
-    and automatic disk cleanup for public internet deployments.
+    Manages video analysis with TTL caching, bounded multi-connection download tasks,
+    clip trimming, job cancellation, ZIP bundling, and automatic disk cleanup.
     """
 
     def __init__(self) -> None:
         self.jobs: Dict[str, Dict[str, Any]] = {}
+        self.cancelled_jobs: set[str] = set()
+        self._analyze_cache: Dict[Tuple[str, bool], Tuple[float, Dict[str, Any]]] = {}
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(
             max_workers=settings.MAX_CONCURRENT_DOWNLOAD_JOBS,
@@ -246,7 +282,6 @@ class DownloadManager:
         opts: Dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
-            # Enforce TLS certificate validation (never disable in production)
             "nocheckcertificate": False,
             "geo_bypass": True,
             "socket_timeout": settings.SOCKET_TIMEOUT,
@@ -262,10 +297,12 @@ class DownloadManager:
         }
         if FFMPEG_PATH:
             opts["ffmpeg_location"] = FFMPEG_PATH
+        if settings.COOKIES_FILE and os.path.isfile(settings.COOKIES_FILE):
+            opts["cookiefile"] = settings.COOKIES_FILE
         return opts
 
     def cleanup_expired_files(self) -> None:
-        """Deletes temporary downloaded files older than FILE_RETENTION_SECONDS."""
+        """Deletes temporary downloaded files and ZIP bundles older than FILE_RETENTION_SECONDS."""
         now = time.time()
         retention = settings.FILE_RETENTION_SECONDS
         expired_ids: List[str] = []
@@ -273,14 +310,29 @@ class DownloadManager:
         with self.lock:
             for jid, job in list(self.jobs.items()):
                 age = now - job.get("created_at", now)
-                if age > retention and job.get("status") in ("completed", "error"):
+                if age > retention and job.get("status") in ("completed", "error", "cancelled"):
                     expired_ids.append(jid)
                     self.jobs.pop(jid, None)
+                    self.cancelled_jobs.discard(jid)
+
+            # Prune expired analyze cache entries
+            cache_ttl = settings.ANALYZE_CACHE_TTL_SECONDS
+            for key, (ts, _) in list(self._analyze_cache.items()):
+                if now - ts > cache_ttl:
+                    self._analyze_cache.pop(key, None)
 
         for jid in expired_ids:
             folder = settings.DOWNLOAD_DIR / jid
             if folder.exists():
                 shutil.rmtree(folder, ignore_errors=True)
+
+        # Also clean up expired zip bundles
+        for zip_path in settings.DOWNLOAD_DIR.glob("bundle_*.zip"):
+            try:
+                if now - zip_path.stat().st_mtime > retention:
+                    zip_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def analyze_url(self, url: str, extract_playlist: Optional[bool] = None) -> Dict[str, Any]:
         detection = detect_platform(url)
@@ -293,6 +345,13 @@ class DownloadManager:
             if extract_playlist is not None
             else bool(detection["is_playlist"])
         )
+
+        cache_key = (normalized_url, should_extract_playlist)
+        now = time.time()
+        with self.lock:
+            cached = self._analyze_cache.get(cache_key)
+            if cached and (now - cached[0]) < settings.ANALYZE_CACHE_TTL_SECONDS:
+                return cached[1]
 
         ydl_opts = self._base_ydl_opts()
         ydl_opts["skip_download"] = True
@@ -313,9 +372,17 @@ class DownloadManager:
             "entries" in info and should_extract_playlist
         )
         if is_playlist_info:
-            return self._build_playlist_response(info, detection, normalized_url)
+            result = self._build_playlist_response(info, detection, normalized_url)
+        else:
+            result = self._build_single_video_response(info, detection, normalized_url)
 
-        return self._build_single_video_response(info, detection, normalized_url)
+        with self.lock:
+            if len(self._analyze_cache) > 128:
+                oldest_key = min(self._analyze_cache, key=lambda k: self._analyze_cache[k][0])
+                self._analyze_cache.pop(oldest_key, None)
+            self._analyze_cache[cache_key] = (now, result)
+
+        return result
 
     def _build_playlist_response(
         self,
@@ -346,7 +413,7 @@ class DownloadManager:
             "thumbnail": first_thumb,
             "view_count": info.get("view_count"),
             "webpage_url": info.get("webpage_url") or normalized_url,
-            "max_resolution": "Original / 720p / 480p",
+            "max_resolution": "Original / 1080p / 720p / 480p",
             "qualities": quality_meta["qualities"],
             "playlist_count": len(playlist_items),
             "playlist_items": playlist_items,
@@ -391,12 +458,14 @@ class DownloadManager:
         selectors_ffmpeg = {
             "480p": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best",
             "720p": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+            "1080p": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
             "audio": "bestaudio[ext=m4a]/bestaudio/best",
             "original": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
         }
         selectors_progressive = {
             "480p": "best[height<=480][ext=mp4]/best[height<=480]/best",
             "720p": "best[height<=720][ext=mp4]/best[height<=720]/best",
+            "1080p": "best[height<=1080][ext=mp4]/best[height<=1080]/best",
             "audio": "bestaudio[ext=m4a]/bestaudio/best",
             "original": "best[ext=mp4]/best",
         }
@@ -410,15 +479,27 @@ class DownloadManager:
         speed_boost_threads: int = 8,
         title: Optional[str] = None,
         platform_id: Optional[str] = None,
+        clip_start: Optional[str] = None,
+        clip_end: Optional[str] = None,
+        subtitles: bool = False,
+        audio_format: str = "m4a",
     ) -> Dict[str, Any]:
         self.cleanup_expired_files()
         detection = detect_platform(url)
         if not detection["valid"]:
             raise ValueError("Invalid public video URL.")
 
+        start_sec = parse_timestamp_seconds(clip_start)
+        end_sec = parse_timestamp_seconds(clip_end)
+        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+            raise ValueError("Clip end time must be greater than start time.")
+        if (start_sec is not None or end_sec is not None) and not FFMPEG_PATH:
+            raise ValueError("FFmpeg is required for clip trimming.")
+
         safe_url = validate_safe_public_url(detection["normalized_url"], resolve_dns=True)
         job_id = str(uuid.uuid4())
         threads = max(1, min(int(speed_boost_threads or 8), settings.MAX_CONCURRENT_FRAGMENTS))
+        clean_audio_fmt = "mp3" if audio_format == "mp3" and FFMPEG_PATH else "m4a"
 
         job_state: Dict[str, Any] = {
             "job_id": job_id,
@@ -428,10 +509,16 @@ class DownloadManager:
             "platform_name": detection["platform_name"],
             "quality": quality,
             "threads": threads,
+            "clip_start": clip_start if start_sec is not None else None,
+            "clip_end": clip_end if end_sec is not None else None,
+            "start_sec": start_sec,
+            "end_sec": end_sec,
+            "subtitles": bool(subtitles),
+            "audio_format": clean_audio_fmt,
             "status": "queued",
             "percent": 0.0,
             "speed_bps": 0.0,
-            "speed_human": "Queued in Turbo Engine...",
+            "speed_human": "Queued...",
             "downloaded_bytes": 0,
             "total_bytes": 0,
             "eta_seconds": None,
@@ -447,9 +534,53 @@ class DownloadManager:
         self.executor.submit(self._run_download_worker, job_id)
         return self.get_job_public(job_id) or job_state
 
+    def cancel_job(self, job_id: str) -> Dict[str, Any]:
+        """Requests cancellation of an active or queued download job."""
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise ValueError("Download job not found.")
+            self.cancelled_jobs.add(job_id)
+            if job["status"] in ("queued", "downloading", "merging"):
+                job["status"] = "cancelled"
+                job["speed_human"] = "Cancelled"
+                job["error"] = "Cancelled by user."
+        return self.get_job_public(job_id) or {}
+
+    def create_zip_bundle(self, job_ids: List[str]) -> Path:
+        """Bundles multiple completed download files into a single ZIP archive."""
+        files_to_pack: List[Tuple[Path, str]] = []
+        used_names: set[str] = set()
+
+        with self.lock:
+            for jid in job_ids[:25]:
+                job = self.jobs.get(jid)
+                if not job or job.get("status") != "completed" or not job.get("file_path"):
+                    continue
+                fpath = Path(job["file_path"])
+                if fpath.exists():
+                    arcname = job.get("filename") or fpath.name
+                    if arcname in used_names:
+                        arcname = f"{fpath.stem}_{jid[:6]}{fpath.suffix}"
+                    used_names.add(arcname)
+                    files_to_pack.append((fpath, arcname))
+
+        if not files_to_pack:
+            raise ValueError("No completed files available to bundle into ZIP.")
+
+        bundle_id = uuid.uuid4().hex[:10]
+        zip_path = settings.DOWNLOAD_DIR / f"bundle_{bundle_id}.zip"
+        with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_STORED) as zf:
+            for fpath, arcname in files_to_pack:
+                zf.write(fpath, arcname=arcname)
+
+        return zip_path
+
     def _update_progress_state(self, job_id: str, hook_data: Dict[str, Any], threads: int) -> None:
         status = hook_data.get("status")
         with self.lock:
+            if job_id in self.cancelled_jobs:
+                raise DownloadCancelled("Cancelled by user.")
             current = self.jobs.get(job_id)
             if not current:
                 return
@@ -465,42 +596,33 @@ class DownloadManager:
                 current["downloaded_bytes"] = downloaded
                 current["total_bytes"] = total
                 current["speed_bps"] = speed
-                current["speed_human"] = f"{format_bytes(speed)}/s" if speed else f"Turbo {threads}x Streams"
+                current["speed_human"] = f"{format_bytes(speed)}/s" if speed else f"{threads}x streams"
                 current["eta_seconds"] = int(eta) if eta is not None else None
             elif status == "finished":
                 current["status"] = "merging"
                 current["percent"] = 99.5
-                current["speed_human"] = "Finalizing container..."
+                current["speed_human"] = "Finalizing..."
 
     def _locate_output_file(self, prepared_path: Path, job_folder: Path) -> Path:
         if prepared_path.exists():
             return prepared_path
-        candidates = list(job_folder.glob("*"))
+        candidates = [p for p in job_folder.glob("*") if p.is_file() and not p.name.endswith(".part")]
         if candidates:
             return max(candidates, key=lambda p: p.stat().st_size)
         raise RuntimeError("Download finished but output media file was not found.")
 
-    def _run_download_worker(self, job_id: str) -> None:
-        with self.lock:
-            job = self.jobs.get(job_id)
-            if not job:
-                return
-            job["status"] = "downloading"
-            job["speed_human"] = "Connecting to CDN..."
-            url = job["url"]
-            quality = job["quality"]
-            threads = job["threads"]
-
-        job_folder = settings.DOWNLOAD_DIR / job_id
-        job_folder.mkdir(parents=True, exist_ok=True)
-        last_hook_update = [0.0]
-
-        def progress_hook(d: Dict[str, Any]) -> None:
-            now = time.monotonic()
-            if d.get("status") == "downloading" and (now - last_hook_update[0]) < 0.25:
-                return
-            last_hook_update[0] = now
-            self._update_progress_state(job_id, d, threads)
+    def _configure_worker_ydl_opts(
+        self,
+        job: Dict[str, Any],
+        job_folder: Path,
+        progress_hook: Any,
+    ) -> Dict[str, Any]:
+        quality = job["quality"]
+        threads = job["threads"]
+        start_sec = job.get("start_sec")
+        end_sec = job.get("end_sec")
+        subtitles = job.get("subtitles", False)
+        audio_format = job.get("audio_format", "m4a")
 
         ydl_opts = self._base_ydl_opts()
         ydl_opts.update({
@@ -514,19 +636,80 @@ class DownloadManager:
             "fragment_retries": settings.FRAGMENT_RETRIES,
             "buffersize": 1024 * 64,
         })
-        if FFMPEG_PATH and quality != "audio":
-            ydl_opts["merge_output_format"] = "mp4"
+
+        postprocessors: List[Dict[str, Any]] = []
+
+        if FFMPEG_PATH:
+            if quality == "audio" and audio_format == "mp3":
+                postprocessors.append({
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                })
+                postprocessors.append({"key": "FFmpegMetadata", "add_metadata": True})
+            elif quality != "audio":
+                ydl_opts["merge_output_format"] = "mp4"
+
+            if start_sec is not None or end_sec is not None:
+                s_val = start_sec if start_sec is not None else 0.0
+                e_val = end_sec if end_sec is not None else float("inf")
+                ydl_opts["download_ranges"] = download_range_func(None, [(s_val, e_val)])
+                ydl_opts["force_keyframes_at_cuts"] = True
+
+            if subtitles and quality != "audio":
+                ydl_opts["writesubtitles"] = True
+                ydl_opts["writeautomaticsub"] = True
+                ydl_opts["subtitleslangs"] = ["en.*", "en"]
+                postprocessors.append({"key": "FFmpegEmbedSubtitle"})
+
+        if postprocessors:
+            ydl_opts["postprocessors"] = postprocessors
+
+        return ydl_opts
+
+    def _run_download_worker(self, job_id: str) -> None:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job or job_id in self.cancelled_jobs:
+                return
+            job["status"] = "downloading"
+            job["speed_human"] = "Connecting..."
+            url = job["url"]
+            quality = job["quality"]
+            threads = job["threads"]
+            job_snapshot = dict(job)
+
+        job_folder = settings.DOWNLOAD_DIR / job_id
+        job_folder.mkdir(parents=True, exist_ok=True)
+        last_hook_update = [0.0]
+
+        def progress_hook(d: Dict[str, Any]) -> None:
+            if job_id in self.cancelled_jobs:
+                raise DownloadCancelled("Cancelled by user.")
+            now = time.monotonic()
+            if d.get("status") == "downloading" and (now - last_hook_update[0]) < 0.25:
+                return
+            last_hook_update[0] = now
+            self._update_progress_state(job_id, d, threads)
+
+        ydl_opts = self._configure_worker_ydl_opts(job_snapshot, job_folder, progress_hook)
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
                 prepared_path = Path(ydl.prepare_filename(info))
 
+            if job_id in self.cancelled_jobs:
+                raise DownloadCancelled("Cancelled by user.")
+
             final_file = self._locate_output_file(prepared_path, job_folder)
             clean_title = sanitize_filename(info.get("title") or job["title"])
             ext = final_file.suffix.lstrip(".") or ("m4a" if quality == "audio" else "mp4")
             quality_tag = "ORIGINAL" if quality == "original" else quality.upper()
-            download_filename = f"{clean_title} [{quality_tag}].{ext}"
+            clip_suffix = ""
+            if job_snapshot.get("clip_start") or job_snapshot.get("clip_end"):
+                clip_suffix = " [Clip]"
+            download_filename = f"{clean_title}{clip_suffix} [{quality_tag}].{ext}"
             file_size = final_file.stat().st_size
 
             with self.lock:
@@ -537,9 +720,17 @@ class DownloadManager:
                     current["percent"] = 100.0
                     current["downloaded_bytes"] = file_size
                     current["total_bytes"] = file_size
-                    current["speed_human"] = "Ready to Save"
+                    current["speed_human"] = "Ready"
                     current["file_path"] = str(final_file)
                     current["filename"] = download_filename
+        except DownloadCancelled:
+            shutil.rmtree(job_folder, ignore_errors=True)
+            with self.lock:
+                current = self.jobs.get(job_id)
+                if current:
+                    current["status"] = "cancelled"
+                    current["error"] = "Cancelled by user."
+                    current["speed_human"] = "Cancelled"
         except Exception as exc:
             err_msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))
             with self.lock:
@@ -554,7 +745,7 @@ class DownloadManager:
             job = self.jobs.get(job_id)
             if not job:
                 return None
-            return {k: v for k, v in job.items() if k != "file_path"}
+            return {k: v for k, v in job.items() if k not in ("file_path", "start_sec", "end_sec")}
 
     def get_jobs_batch(self, job_ids: List[str]) -> List[Dict[str, Any]]:
         with self.lock:
@@ -562,7 +753,9 @@ class DownloadManager:
             for jid in job_ids[:30]:
                 job = self.jobs.get(jid)
                 if job:
-                    results.append({k: v for k, v in job.items() if k != "file_path"})
+                    results.append(
+                        {k: v for k, v in job.items() if k not in ("file_path", "start_sec", "end_sec")}
+                    )
             return results
 
     def get_job_internal(self, job_id: str) -> Optional[Dict[str, Any]]:

@@ -12,7 +12,7 @@ class AnalyzeRequest(BaseModel):
 
 
 class QualityOption(BaseModel):
-    id: str  # "480p", "720p", "original", "audio"
+    id: str  # "480p", "720p", "1080p", "original", "audio"
     label: str
     badge: str
     resolution: str
@@ -53,11 +53,19 @@ class MediaAnalysisResponse(BaseModel):
 
 class DownloadStartRequest(BaseModel):
     url: str
-    quality: str = "original"  # "480p", "720p", "original", "audio"
+    quality: str = "original"  # "480p", "720p", "1080p", "original", "audio"
     speed_boost_threads: int = 8  # 1, 4, 8, 16 concurrent fragment threads
     title: Optional[str] = None
     platform_id: Optional[str] = None
+    clip_start: Optional[str] = None  # Optional MM:SS or HH:MM:SS trim start
+    clip_end: Optional[str] = None    # Optional MM:SS or HH:MM:SS trim end
+    subtitles: bool = False           # Embed subtitles when available
+    audio_format: str = "m4a"         # "m4a" or "mp3"
 
 
 class BatchProgressRequest(BaseModel):
+    job_ids: List[str] = Field(default_factory=list)
+
+
+class ZipBundleRequest(BaseModel):
     job_ids: List[str] = Field(default_factory=list)

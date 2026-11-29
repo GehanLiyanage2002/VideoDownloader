@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -19,13 +20,39 @@ from backend.models.schemas import (
     AnalyzeRequest,
     DownloadStartRequest,
     BatchProgressRequest,
+    ZipBundleRequest,
 )
 from backend.services.downloader import download_manager, FFMPEG_PATH
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    stop_event = asyncio.Event()
+
+    async def periodic_cleanup():
+        while not stop_event.is_set():
+            try:
+                await asyncio.to_thread(download_manager.cleanup_expired_files)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=180.0)
+            except asyncio.TimeoutError:
+                continue
+
+    cleanup_task = asyncio.create_task(periodic_cleanup())
+    try:
+        yield
+    finally:
+        stop_event.set()
+        cleanup_task.cancel()
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
-    description="High-speed multi-platform social media video & playlist downloader API",
+    description="Multi-platform video & playlist downloader API",
+    lifespan=lifespan,
 )
 
 # Strict CORS policy configured via ALLOWED_ORIGINS environment variable (SonarQube S5122 compliant)
@@ -132,11 +159,50 @@ def start_download(payload: DownloadStartRequest, request: Request):
             speed_boost_threads=payload.speed_boost_threads,
             title=payload.title,
             platform_id=payload.platform_id,
+            clip_start=payload.clip_start,
+            clip_end=payload.clip_end,
+            subtitles=payload.subtitles,
+            audio_format=payload.audio_format,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/cancel/{job_id}")
+def cancel_download(job_id: str):
+    try:
+        safe_id = validate_uuid(job_id)
+        return download_manager.cancel_job(safe_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/zip")
+def download_zip_bundle(payload: ZipBundleRequest):
+    valid_ids = []
+    for raw_id in payload.job_ids[:25]:
+        try:
+            valid_ids.append(validate_uuid(raw_id))
+        except ValueError:
+            continue
+
+    try:
+        zip_path = download_manager.create_zip_bundle(valid_ids)
+        safe_zip = ensure_safe_download_path(zip_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return FileResponse(
+        path=str(safe_zip),
+        media_type="application/zip",
+        filename="OmniStream_Downloads.zip",
+        headers={
+            "Content-Disposition": "attachment; filename=\"OmniStream_Downloads.zip\"",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.get("/api/progress/{job_id}")
@@ -185,7 +251,13 @@ def download_completed_file(job_id: str):
         raise HTTPException(status_code=404, detail="File expired or missing on server.")
 
     filename = job.get("filename") or safe_file_path.name
-    media_type = "audio/mp4" if safe_file_path.suffix.lower() in (".m4a", ".mp3") else "video/mp4"
+    suffix = safe_file_path.suffix.lower()
+    if suffix == ".mp3":
+        media_type = "audio/mpeg"
+    elif suffix == ".m4a":
+        media_type = "audio/mp4"
+    else:
+        media_type = "video/mp4"
     encoded_filename = quote(filename)
 
     return FileResponse(

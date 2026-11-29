@@ -71,6 +71,7 @@ export default function PlaylistView({
 
   const qualityChoices = [
     { id: 'original', label: 'Original' },
+    { id: '1080p', label: '1080p' },
     { id: '720p', label: '720p' },
     { id: '480p', label: '480p' },
     { id: 'audio', label: 'Audio' },

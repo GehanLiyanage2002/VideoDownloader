@@ -1,0 +1,9 @@
+{
+  "name": "OmniStream — Simple Video Downloader",
+  "short_name": "OmniStream",
+  "description": "Save videos and playlists simply in your browser.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f6f4",
+  "theme_color": "#2d6a5e"
+}

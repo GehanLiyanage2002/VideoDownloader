@@ -18,9 +18,11 @@
 
 - **Calm & Focused UI/UX** — Designed with a soft sage & warm stone color system, adaptive light/dark themes, and zero visual clutter.
 - **Instant Link Recognition** — Automatically identifies the platform and detects whether a link is a single video, short, reel, or full playlist on paste.
-- **Simple Quality Picker** — One-click selection between **Original** (up to 4K), **720p HD**, **480p Standard**, and **Audio Only (M4A)**.
-- **Playlist Batching** — Browse, filter, and download entire YouTube playlists or select individual videos.
-- **Multi-Thread Acceleration** — Configurable concurrency (`Normal 4x`, `Fast 8x`, `Max 16x`) with bundled FFmpeg container remuxing.
+- **Simple Quality Picker** — One-click selection between **Original** (up to 4K), **1080p Full HD**, **720p HD**, **480p Standard**, and **Audio Only (MP3 / M4A)**.
+- **Subtle Advanced Options** — Optional collapsible drawer for **Clip Trimming** (`start` to `end` timestamps), **Subtitle Embedding (CC)**, and **MP3 / M4A audio switching**.
+- **Playlist Batching & ZIP Export** — Browse, filter, and download entire YouTube playlists or bundle multiple completed downloads into a single `.zip` archive.
+- **Persistent & Cancellable** — Active downloads can be cancelled mid-stream, and recent jobs & preferences persist across browser refreshes via `localStorage`.
+- **Multi-Thread Acceleration** — Configurable concurrency (`Normal 4x`, `Fast 8x`, `Max 16x`) with 5-minute metadata TTL caching and bundled FFmpeg container remuxing.
 - **Self-Cleaning & Secure** — Built-in rate limiting, configurable file size caps, and automatic background cleanup of temporary media files.
 
 ---
@@ -112,9 +114,10 @@ Copy `.env.example` to `.env` to customize server limits and concurrency:
 ```text
 VideoDownloader/
 ├── backend/
-│   ├── main.py              # FastAPI endpoints, rate limiting & static SPA serving
-│   ├── downloader.py        # Multi-threaded yt-dlp extraction & progress tracking
-│   └── platform_detector.py # Server-side URL normalization & platform detection
+│   ├── core/                # Config, platform detection & security rate-limiting
+│   ├── models/              # Pydantic request & response schemas
+│   ├── services/            # Multi-threaded yt-dlp extraction & job manager
+│   └── main.py              # FastAPI endpoints & static SPA serving
 ├── src/
 │   ├── components/
 │   │   ├── Navbar.jsx          # Minimal header with speed & theme controls
@@ -141,7 +144,9 @@ VideoDownloader/
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Check backend engine status and FFmpeg availability |
 | `POST` | `/api/analyze` | Inspect a video or playlist URL and return available qualities |
-| `POST` | `/api/download` | Queue a new download job with selected quality & thread count |
+| `POST` | `/api/download` | Queue a new download job (supports quality, clip trim, subtitles, MP3/M4A) |
+| `POST` | `/api/cancel/{job_id}` | Cancel an active download job and clean up partial files |
+| `POST` | `/api/zip` | Bundle multiple completed downloads into a single `.zip` archive |
 | `POST` | `/api/progress/batch` | Poll real-time progress for multiple active job IDs |
 | `GET` | `/api/file/{job_id}` | Stream completed media file with `Content-Disposition: attachment` |
 
