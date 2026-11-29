@@ -86,9 +86,11 @@ def validate_safe_public_url(url: str, resolve_dns: bool = False) -> str:
 
 
 def validate_uuid(val: str) -> str:
-    """Ensures job_id is a strict UUID to prevent path injection."""
+    """Ensures job_id is a strict UUIDv4 to prevent path injection."""
     try:
-        parsed = uuid.UUID(str(val), version=4)
+        parsed = uuid.UUID(str(val))
+        if parsed.version != 4:
+            raise ValueError("Only UUIDv4 identifiers are allowed.")
         return str(parsed)
     except (ValueError, TypeError) as exc:
         raise ValueError("Invalid job identifier format.") from exc
