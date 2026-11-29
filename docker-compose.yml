@@ -1,0 +1,21 @@
+services:
+  omnistream:
+    build: .
+    container_name: omnistream-turbo
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - ALLOWED_ORIGINS=http://localhost:8000,https://yourdomain.com
+      - DEFAULT_THREADS=8
+      - MAX_THREADS=16
+      - MAX_DOWNLOAD_WORKERS=3
+      - MAX_FILESIZE_MB=1500
+      - FILE_RETENTION_SECONDS=1800
+      - RATE_LIMIT_ANALYZE=30
+      - RATE_LIMIT_DOWNLOAD=12
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G

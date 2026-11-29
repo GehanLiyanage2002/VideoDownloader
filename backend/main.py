@@ -1,0 +1,205 @@
+import asyncio
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.core.config import settings, BASE_DIR
+from backend.core.detector import detect_platform, PLATFORM_CONFIGS
+from backend.core.security import (
+    rate_limiter,
+    validate_uuid,
+    ensure_safe_download_path,
+)
+from backend.models.schemas import (
+    DetectRequest,
+    AnalyzeRequest,
+    DownloadStartRequest,
+    BatchProgressRequest,
+)
+from backend.services.downloader import download_manager, FFMPEG_PATH
+
+app = FastAPI(
+    title=settings.PROJECT_NAME,
+    version=settings.VERSION,
+    description="High-speed multi-platform social media video & playlist downloader API",
+)
+
+# Strict CORS policy configured via ALLOWED_ORIGINS environment variable (SonarQube S5122 compliant)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "Accept"],
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response: Response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    return response
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@app.get("/api/health")
+def health_check():
+    return {
+        "status": "ok",
+        "project": settings.PROJECT_NAME,
+        "version": settings.VERSION,
+        "ffmpeg_enabled": bool(FFMPEG_PATH),
+        "default_threads": settings.DEFAULT_CONCURRENT_FRAGMENTS,
+        "max_threads": settings.MAX_CONCURRENT_FRAGMENTS,
+        "supported_platforms": [
+            {
+                "id": cfg["id"],
+                "name": cfg["name"],
+                "short_name": cfg["short_name"],
+                "color": cfg["color"],
+                "supports_playlist": cfg["supports_playlist"],
+            }
+            for cfg in PLATFORM_CONFIGS.values()
+        ],
+    }
+
+
+@app.post("/api/detect")
+def detect_url_platform(payload: DetectRequest):
+    return detect_platform(payload.url)
+
+
+@app.post("/api/analyze")
+async def analyze_media(payload: AnalyzeRequest, request: Request):
+    client_ip = _get_client_ip(request)
+    allowed, retry_after = rate_limiter.is_allowed(
+        f"analyze:{client_ip}",
+        limit=settings.RATE_LIMIT_ANALYZE_PER_MIN,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded. Please wait {retry_after}s before analyzing another URL.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        return await asyncio.to_thread(
+            download_manager.analyze_url,
+            payload.url,
+            payload.extract_playlist,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not extract media stream: {str(exc)}",
+        ) from exc
+
+
+@app.post("/api/download")
+def start_download(payload: DownloadStartRequest, request: Request):
+    client_ip = _get_client_ip(request)
+    allowed, retry_after = rate_limiter.is_allowed(
+        f"download:{client_ip}",
+        limit=settings.RATE_LIMIT_DOWNLOAD_PER_MIN,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many active download requests. Please retry in {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    try:
+        return download_manager.start_download(
+            url=payload.url,
+            quality=payload.quality,
+            speed_boost_threads=payload.speed_boost_threads,
+            title=payload.title,
+            platform_id=payload.platform_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/progress/{job_id}")
+def get_download_progress(job_id: str):
+    try:
+        safe_id = validate_uuid(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    job = download_manager.get_job_public(safe_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Download task not found.")
+    return job
+
+
+@app.post("/api/progress/batch")
+def get_batch_download_progress(payload: BatchProgressRequest):
+    valid_ids = []
+    for raw_id in payload.job_ids[:30]:
+        try:
+            valid_ids.append(validate_uuid(raw_id))
+        except ValueError:
+            continue
+    return {"jobs": download_manager.get_jobs_batch(valid_ids)}
+
+
+@app.get("/api/file/{job_id}")
+def download_completed_file(job_id: str):
+    try:
+        safe_id = validate_uuid(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    job = download_manager.get_job_internal(safe_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Download job not found.")
+    if job["status"] != "completed" or not job.get("file_path"):
+        raise HTTPException(status_code=400, detail="File is not ready for download yet.")
+
+    try:
+        safe_file_path = ensure_safe_download_path(Path(job["file_path"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    if not safe_file_path.exists():
+        raise HTTPException(status_code=404, detail="File expired or missing on server.")
+
+    filename = job.get("filename") or safe_file_path.name
+    media_type = "audio/mp4" if safe_file_path.suffix.lower() in (".m4a", ".mp3") else "video/mp4"
+    encoded_filename = quote(filename)
+
+    return FileResponse(
+        path=str(safe_file_path),
+        media_type=media_type,
+        filename=filename,
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+# Mount built frontend if available for single-port production deployment
+DIST_DIR = BASE_DIR / "dist"
+if DIST_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(DIST_DIR), html=True), name="frontend")
