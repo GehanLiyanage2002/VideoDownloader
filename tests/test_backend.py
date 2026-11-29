@@ -492,14 +492,35 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertEqual(res, {"jobs": []})
 
     def test_vercel_serverless_entrypoint_and_cors(self):
+        import io
+        import json
         import os
+        from http.server import BaseHTTPRequestHandler
         import api.index as vercel_api
         from backend.core.config import _parse_origins
 
-        self.assertIs(vercel_api.app, main_api.app)
+        self.assertTrue(issubclass(vercel_api.handler, BaseHTTPRequestHandler))
+        self.assertEqual(vercel_api._normalize_api_path("/api/health"), "/health")
+        self.assertEqual(vercel_api._normalize_api_path("/api/analyze?foo=1"), "/analyze")
         with patch.dict(os.environ, {"VERCEL_PROJECT_PRODUCTION_URL": "example.vercel.app"}):
             parsed = _parse_origins()
             self.assertIn("https://example.vercel.app", parsed)
+
+        # Verify handler.do_GET("/api/health") end-to-end
+        dummy_handler = vercel_api.handler.__new__(vercel_api.handler)
+        dummy_handler.path = "/api/health"
+        dummy_handler.headers = {}
+        dummy_handler.client_address = ("127.0.0.1", 8000)
+        dummy_handler.wfile = io.BytesIO()
+        status_Holder = []
+        dummy_handler.send_response = lambda code: status_Holder.append(code)
+        dummy_handler.send_header = lambda k, v: None
+        dummy_handler.end_headers = lambda: None
+        dummy_handler.do_GET()
+
+        self.assertEqual(status_Holder, [200])
+        payload = json.loads(dummy_handler.wfile.getvalue().decode("utf-8"))
+        self.assertEqual(payload["status"], "ok")
 
 
 if __name__ == "__main__":
