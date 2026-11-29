@@ -4,6 +4,28 @@ from pathlib import Path
 from typing import List
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+
+def _load_dotenv() -> None:
+    env_path = BASE_DIR / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip("'\"")
+            if key:
+                os.environ.setdefault(key, val)
+    except OSError:
+        pass
+
+
+_load_dotenv()
+
 IS_SERVERLESS = bool(
     os.getenv("VERCEL")
     or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
@@ -12,18 +34,20 @@ IS_SERVERLESS = bool(
 
 
 def _resolve_download_dir() -> Path:
+    fallback = Path(tempfile.gettempdir()) / "omnistream_downloads"
     if IS_SERVERLESS:
-        target = Path(tempfile.gettempdir()) / "omnistream_downloads"
-        target.mkdir(parents=True, exist_ok=True)
-        return target
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
     try:
         target = BASE_DIR / "downloads"
         target.mkdir(parents=True, exist_ok=True)
+        probe = target / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
         return target
     except OSError:
-        target = Path(tempfile.gettempdir()) / "omnistream_downloads"
-        target.mkdir(parents=True, exist_ok=True)
-        return target
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 DOWNLOAD_DIR = _resolve_download_dir()
@@ -32,7 +56,7 @@ DOWNLOAD_DIR = _resolve_download_dir()
 def _parse_origins() -> List[str]:
     raw = os.getenv(
         "ALLOWED_ORIGINS",
-        "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173,https://downloader.gehanliyanage.online",
+        "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173,http://127.0.0.1:5173",
     )
     origins = [o.strip() for o in raw.split(",") if o.strip()]
     for env_key in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):

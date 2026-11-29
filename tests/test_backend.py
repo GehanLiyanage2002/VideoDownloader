@@ -492,9 +492,14 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertEqual(res, {"jobs": []})
 
     def test_vercel_serverless_entrypoint_and_cors(self):
+        import os
         import api.index as vercel_api
+        from backend.core.config import _parse_origins
+
         self.assertIs(vercel_api.app, main_api.app)
-        self.assertIn("https://downloader.gehanliyanage.online", settings.ALLOWED_ORIGINS)
+        with patch.dict(os.environ, {"VERCEL_PROJECT_PRODUCTION_URL": "example.vercel.app"}):
+            parsed = _parse_origins()
+            self.assertIn("https://example.vercel.app", parsed)
 
 
 if __name__ == "__main__":

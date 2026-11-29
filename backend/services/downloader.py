@@ -27,10 +27,8 @@ def get_ffmpeg_path() -> Optional[str]:
         exe = imageio_ffmpeg.get_ffmpeg_exe()
         if exe and os.path.exists(exe):
             return exe
-    except ImportError as exc:
-        logger.debug("imageio-ffmpeg not installed: %s", exc)
-    except OSError as exc:
-        logger.debug("Failed to locate ffmpeg binary: %s", exc)
+    except Exception as exc:
+        logger.debug("imageio-ffmpeg unavailable: %s", exc)
     return shutil.which("ffmpeg")
 
 

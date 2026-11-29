@@ -48,13 +48,17 @@ async def lifespan(_app: FastAPI):
     finally:
         stop_event.set()
         cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description="Multi-platform video & playlist downloader API",
-    lifespan=lifespan,
+    lifespan=None if settings.IS_SERVERLESS else lifespan,
 )
 
 # Strict CORS policy configured via ALLOWED_ORIGINS environment variable (SonarQube S5122 compliant)
@@ -67,8 +71,16 @@ app.add_middleware(
 )
 
 
+_API_SHORT_PATHS = ("/health", "/detect", "/analyze", "/download", "/zip", "/progress/batch")
+_API_SHORT_PREFIXES = ("/cancel/", "/progress/", "/file/")
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    if hasattr(request, "scope") and isinstance(request.scope, dict):
+        if path in _API_SHORT_PATHS or path.startswith(_API_SHORT_PREFIXES):
+            request.scope["path"] = f"/api{path}"
     response: Response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
