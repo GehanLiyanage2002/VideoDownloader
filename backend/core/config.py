@@ -85,9 +85,12 @@ class Settings:
     RETRIES: int = 5
     FRAGMENT_RETRIES: int = 5
 
-    # Cache & Optional Cookies
+    # Cache, Optional Cookies & Proxy
     ANALYZE_CACHE_TTL_SECONDS: int = int(os.getenv("ANALYZE_CACHE_TTL", "300"))
     COOKIES_FILE: str = os.getenv("COOKIES_FILE", "").strip()
+    COOKIES_CONTENT: str = os.getenv("COOKIES_CONTENT", "").strip()
+    COOKIES_BASE64: str = os.getenv("COOKIES_BASE64", "").strip()
+    PROXY_URL: str = os.getenv("PROXY_URL", "").strip()
 
     # Security & Resource protection limits for public internet deployment
     MAX_URL_LENGTH: int = 2048

@@ -1,3 +1,4 @@
+import base64
 import os
 import re
 import time
@@ -276,6 +277,33 @@ class DownloadManager:
             thread_name_prefix="dl_worker",
         )
 
+    def _resolve_writable_cookiefile(self) -> Optional[str]:
+        """
+        Prepares a writable Netscape cookies.txt file in DOWNLOAD_DIR (/tmp on serverless)
+        from COOKIES_BASE64, COOKIES_CONTENT, or COOKIES_FILE so yt-dlp can authenticate
+        and update the cookie jar without failing on read-only serverless filesystems.
+        """
+        target_cookie = settings.DOWNLOAD_DIR / ".runtime_cookies.txt"
+        try:
+            if settings.COOKIES_BASE64:
+                decoded = base64.b64decode(settings.COOKIES_BASE64).decode("utf-8", errors="ignore")
+                if decoded.strip():
+                    target_cookie.write_text(decoded, encoding="utf-8")
+                    return str(target_cookie)
+
+            if settings.COOKIES_CONTENT:
+                raw_text = settings.COOKIES_CONTENT.replace("\\n", "\n")
+                if raw_text.strip():
+                    target_cookie.write_text(raw_text, encoding="utf-8")
+                    return str(target_cookie)
+
+            if settings.COOKIES_FILE and os.path.isfile(settings.COOKIES_FILE):
+                shutil.copyfile(settings.COOKIES_FILE, target_cookie)
+                return str(target_cookie)
+        except Exception as exc:
+            logger.debug("Failed to prepare runtime cookiefile: %s", exc)
+        return None
+
     def _base_ydl_opts(self) -> Dict[str, Any]:
         opts: Dict[str, Any] = {
             "quiet": True,
@@ -285,19 +313,14 @@ class DownloadManager:
             "cachedir": False,
             "socket_timeout": settings.SOCKET_TIMEOUT,
             "max_filesize": settings.MAX_FILESIZE_BYTES,
-            "http_headers": {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/131.0.0.0 Safari/537.36"
-                ),
-                "Accept-Language": "en-US,en;q=0.9",
-            },
         }
         if FFMPEG_PATH:
             opts["ffmpeg_location"] = FFMPEG_PATH
-        if settings.COOKIES_FILE and os.path.isfile(settings.COOKIES_FILE):
-            opts["cookiefile"] = settings.COOKIES_FILE
+        cookie_path = self._resolve_writable_cookiefile()
+        if cookie_path:
+            opts["cookiefile"] = cookie_path
+        if settings.PROXY_URL:
+            opts["proxy"] = settings.PROXY_URL
         return opts
 
     def cleanup_expired_files(self) -> None:
