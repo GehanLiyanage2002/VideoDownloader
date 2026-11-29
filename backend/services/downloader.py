@@ -1,7 +1,9 @@
 import base64
 import os
 import re
+import sys
 import time
+import urllib.request
 import uuid
 import shutil
 import zipfile
@@ -34,6 +36,36 @@ def get_ffmpeg_path() -> Optional[str]:
 
 
 FFMPEG_PATH = get_ffmpeg_path()
+_QJS_LINUX_URL = "https://github.com/quickjs-ng/quickjs/releases/download/v0.9.0/qjs-linux-x86_64"
+
+
+def _resolve_js_runtimes() -> Dict[str, Dict[str, Any]]:
+    """
+    Configures yt-dlp JS runtimes (deno, node, bun, quickjs) required for solving
+    YouTube EJS n/signature challenges. On Linux serverless containers without a
+    pre-installed JS engine, caches a 2 MB static QuickJS-NG binary in DOWNLOAD_DIR.
+    """
+    runtimes: Dict[str, Dict[str, Any]] = {
+        "deno": {},
+        "node": {},
+        "bun": {},
+        "quickjs": {},
+    }
+    if any(shutil.which(cmd) for cmd in ("deno", "node", "bun", "qjs")):
+        return runtimes
+
+    if sys.platform.startswith("linux"):
+        qjs_bin = settings.DOWNLOAD_DIR / ".qjs_bin"
+        try:
+            if not qjs_bin.exists() or qjs_bin.stat().st_size < 100_000:
+                urllib.request.urlretrieve(_QJS_LINUX_URL, str(qjs_bin))
+                os.chmod(qjs_bin, 0o755)
+            if qjs_bin.exists():
+                runtimes["quickjs"] = {"path": str(qjs_bin)}
+        except Exception as exc:
+            logger.debug("QuickJS runtime bootstrap skipped: %s", exc)
+
+    return runtimes
 
 
 def format_bytes(size: Optional[float]) -> Optional[str]:
@@ -313,6 +345,21 @@ class DownloadManager:
             "cachedir": False,
             "socket_timeout": settings.SOCKET_TIMEOUT,
             "max_filesize": settings.MAX_FILESIZE_BYTES,
+            "js_runtimes": _resolve_js_runtimes(),
+            "remote_components": ["ejs:github", "ejs:npm"],
+            "extractor_args": {
+                "youtube": {
+                    "player_client": [
+                        "default",
+                        "tv_samsung",
+                        "web_embedded",
+                        "web_safari",
+                        "mweb",
+                        "visionos",
+                        "ios",
+                    ],
+                },
+            },
         }
         if FFMPEG_PATH:
             opts["ffmpeg_location"] = FFMPEG_PATH
@@ -377,6 +424,7 @@ class DownloadManager:
 
         ydl_opts = self._base_ydl_opts()
         ydl_opts["skip_download"] = True
+        ydl_opts["format"] = "bestvideo*+bestaudio/best/best*"
         if should_extract_playlist:
             ydl_opts["extract_flat"] = "in_playlist"
             ydl_opts["noplaylist"] = False
@@ -478,18 +526,18 @@ class DownloadManager:
     def _build_format_selector(self, quality: str) -> str:
         has_ffmpeg = bool(FFMPEG_PATH)
         selectors_ffmpeg = {
-            "480p": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best",
-            "720p": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
-            "1080p": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
-            "audio": "bestaudio[ext=m4a]/bestaudio/best",
-            "original": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
+            "480p": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=480]+bestaudio/best[height<=480]/best*[height<=480]/bestvideo*+bestaudio/best*",
+            "720p": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=720]+bestaudio/best[height<=720]/best*[height<=720]/bestvideo*+bestaudio/best*",
+            "1080p": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo*[height<=1080]+bestaudio/best[height<=1080]/best*[height<=1080]/bestvideo*+bestaudio/best*",
+            "audio": "bestaudio[ext=m4a]/bestaudio/best*",
+            "original": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo*+bestaudio/best/best*",
         }
         selectors_progressive = {
-            "480p": "best[height<=480][ext=mp4]/best[height<=480]/best",
-            "720p": "best[height<=720][ext=mp4]/best[height<=720]/best",
-            "1080p": "best[height<=1080][ext=mp4]/best[height<=1080]/best",
-            "audio": "bestaudio[ext=m4a]/bestaudio/best",
-            "original": "best[ext=mp4]/best",
+            "480p": "best[height<=480][ext=mp4]/best*[height<=480]/best/best*",
+            "720p": "best[height<=720][ext=mp4]/best*[height<=720]/best/best*",
+            "1080p": "best[height<=1080][ext=mp4]/best*[height<=1080]/best/best*",
+            "audio": "bestaudio[ext=m4a]/bestaudio/best*",
+            "original": "best[ext=mp4]/best/best*",
         }
         table = selectors_ffmpeg if has_ffmpeg else selectors_progressive
         return table.get(quality, table["original"])
