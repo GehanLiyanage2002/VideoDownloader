@@ -76,11 +76,20 @@ export default function App() {
   const [analyzedMedia, setAnalyzedMedia] = useState(null);
   const [downloadJobs, setDownloadJobs] = useState([]);
   const [backendOnline, setBackendOnline] = useState(false);
-  const [ffmpegEnabled, setFfmpegEnabled] = useState(false);
+  const [darkMode, setDarkMode] = useState(false);
 
   const triggeredAutoSaveIds = useRef(new Set());
   const jobsRef = useRef([]);
   const analyzeAbortRef = useRef(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [darkMode]);
 
   useEffect(() => {
     jobsRef.current = downloadJobs;
@@ -101,12 +110,8 @@ export default function App() {
         const timeoutId = setTimeout(() => controller.abort(), 4000);
         const res = await fetch('/api/health', { signal: controller.signal });
         clearTimeout(timeoutId);
-        if (res.ok) {
-          const data = await res.json();
-          if (mounted) {
-            setBackendOnline(true);
-            setFfmpegEnabled(Boolean(data.ffmpeg_enabled));
-          }
+        if (res.ok && mounted) {
+          setBackendOnline(true);
         }
       } catch {
         if (mounted) setBackendOnline(false);
@@ -188,7 +193,7 @@ export default function App() {
 
       const clientDetected = detectPlatformClient(targetUrl);
       if (!clientDetected?.valid) {
-        setAnalysisError('Please enter a valid social media video or playlist URL.');
+        setAnalysisError('Please enter a valid video or playlist link.');
         return;
       }
 
@@ -212,7 +217,7 @@ export default function App() {
 
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.detail || 'Failed to analyze video URL.');
+          throw new Error(data.detail || 'Could not load video details.');
         }
 
         setAnalyzedMedia(data);
@@ -220,7 +225,7 @@ export default function App() {
       } catch (err) {
         if (err.name === 'AbortError') return;
         setAnalysisError(
-          err.message || 'Unable to inspect media URL. Check your link and try again.'
+          err.message || 'Unable to load this link. Please check the URL and try again.'
         );
       } finally {
         if (analyzeAbortRef.current === controller) {
@@ -251,7 +256,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.detail || 'Failed to start download job.');
+        throw new Error(data.detail || 'Failed to start download.');
       }
       setDownloadJobs((prev) => [data, ...prev.slice(0, 29)]);
     } catch (err) {
@@ -287,12 +292,13 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#070A12] text-slate-100">
+    <div className="min-h-screen flex flex-col bg-[var(--bg-page)] text-[var(--text-primary)]">
       <Navbar
         speedThreads={speedThreads}
         setSpeedThreads={setSpeedThreads}
         backendOnline={backendOnline}
-        ffmpegEnabled={ffmpegEnabled}
+        darkMode={darkMode}
+        setDarkMode={setDarkMode}
       />
 
       <main className="flex-1 pb-16">
@@ -304,23 +310,16 @@ export default function App() {
           setExtractPlaylistMode={setExtractPlaylistMode}
           onAnalyze={handleAnalyze}
           isAnalyzing={isAnalyzing}
-          speedThreads={speedThreads}
         />
 
         {analysisError && (
-          <div className="max-w-3xl mx-auto px-3 sm:px-6 mt-3">
-            <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs sm:text-sm flex items-start gap-2.5">
-              <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <div className="max-w-2xl mx-auto px-4 sm:px-6 mt-2">
+            <div className="p-3.5 rounded-xl bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[var(--danger-text)] text-xs sm:text-sm flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
               <div className="flex-1">{analysisError}</div>
             </div>
           </div>
         )}
-
-        <DownloadQueue
-          jobs={downloadJobs}
-          onRemoveJob={handleRemoveJob}
-          onClearCompleted={handleClearCompleted}
-        />
 
         {analyzedMedia && !analyzedMedia.is_playlist && (
           <VideoResultCard
@@ -328,7 +327,6 @@ export default function App() {
             selectedQuality={selectedQuality}
             setSelectedQuality={setSelectedQuality}
             onStartDownload={handleStartDownload}
-            speedThreads={speedThreads}
           />
         )}
 
@@ -342,17 +340,19 @@ export default function App() {
           />
         )}
 
+        <DownloadQueue
+          jobs={downloadJobs}
+          onRemoveJob={handleRemoveJob}
+          onClearCompleted={handleClearCompleted}
+        />
+
         <PlatformGrid onSelectSample={handleSelectPlatformSample} />
       </main>
 
-      <footer className="border-t border-slate-800/80 bg-[#05070D] py-6 px-4 text-center text-xs text-slate-500">
-        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
-          <p>
-            <strong className="text-slate-300">OmniStream Turbo 2.1</strong> — Universal Social Media Video &amp; Playlist Downloader
-          </p>
-          <p>
-            For personal &amp; authorized media archiving only • Supports 480p, 720p &amp; Original Quality
-          </p>
+      <footer className="border-t border-[var(--border-color)] py-5 px-4 text-center text-xs text-[var(--text-muted)]">
+        <div className="max-w-3xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>OmniStream — Simple Video Downloader</span>
+          <span>For personal media archiving</span>
         </div>
       </footer>
     </div>
